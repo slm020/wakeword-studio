@@ -154,7 +154,7 @@ def import_recs(name, kind, session, speaker, prompt, files):
     p = _proj(name)
     if not files:
         raise gr.Error("Choose audio files first")
-    text = prompt if kind == "reference" else ""
+    text = ""  # imported references get transcribed by OmniVoice; the on-screen prompt is not what they say
     res = R.import_files(p, kind, session, [f if isinstance(f, str) else f.name for f in files], speaker, text)
     bad = sum(1 for r in res if r["problems"])
     return f"Imported {len(res)} files" + (f" ({bad} with warnings)" if bad else ""), sessions_table(name)
@@ -496,7 +496,7 @@ def build() -> gr.Blocks:
                     engines = gr.CheckboxGroup([("Piper (many speakers)", "piper"), ("Kokoro (natural)", "kokoro"),
                                                 ("OmniVoice: clones of your reference recordings", "clone"),
                                                 ("OmniVoice: invented voices", "design")],
-                                               value=["piper", "kokoro", "clone", "design"], label="Engines")
+                                               value=T.available(), label="Engines (unticked ones may not be installed)")
                     with gr.Column():
                         gen_negs = gr.Checkbox(value=True, label="Near-miss clips too")
                         gen_tests = gr.Checkbox(value=True, label="Test clips (voices kept out of training)")

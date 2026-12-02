@@ -28,15 +28,15 @@ def in_env(name: str) -> bool:
     return Path(sys.prefix).resolve() == (ENVS / name).resolve()
 
 
-def child_env() -> dict:
-    """Environment for worker processes: quiet TensorFlow, GPU memory growth, pip CUDA libs."""
+def child_env(target: str = "voice") -> dict:
+    """Environment for worker processes. Only train-env processes get TensorFlow's pip CUDA libraries on
+    LD_LIBRARY_PATH: PyTorch ships its own, and mixing cuDNN versions breaks it."""
     env = dict(os.environ)
     env.update(TF_CPP_MIN_LOG_LEVEL="2", TF_FORCE_GPU_ALLOW_GROWTH="true",
                PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false")
-    libs = []
-    for name in ("train", "voice"):
-        site = ENVS / name / "lib"
-        libs += [str(p) for p in site.glob("python3*/site-packages/nvidia/*/lib")]
+    if target != "train":
+        return env
+    libs = [str(p) for p in (ENVS / "train" / "lib").glob("python3*/site-packages/nvidia/*/lib")]
     if libs:
         env["LD_LIBRARY_PATH"] = ":".join(libs + [env.get("LD_LIBRARY_PATH", "")]).strip(":")
     return env

@@ -205,8 +205,9 @@ def clone(p: Project, folder: Path, count: int, seed: int, label: str, texts=Non
     prompts = []
     for r in refs:
         try:
-            prompts.append((r, model.create_voice_clone_prompt(ref_audio=str(r),
-                                                               ref_text=r.with_suffix(".txt").read_text().strip())))
+            txt = r.with_suffix(".txt")
+            ref_text = txt.read_text().strip() if txt.exists() else None   # None: OmniVoice transcribes it
+            prompts.append((r, model.create_voice_clone_prompt(ref_audio=str(r), ref_text=ref_text)))
         except Exception as e:  # a bad reference should not stop the run
             print(f"WARNING: could not use reference {r.name}: {e}", flush=True)
     if not prompts:
@@ -248,6 +249,14 @@ def design(p: Project, folder: Path, count: int, seed: int, label: str, texts=No
 ENGINES = ["piper", "kokoro", "clone", "design"]
 
 
+def available() -> list[str]:
+    import importlib.util
+    have = [e for e, mod in (("piper", "piper"), ("kokoro", "kokoro")) if importlib.util.find_spec(mod)]
+    if importlib.util.find_spec("omnivoice"):
+        have += ["clone", "design"]
+    return have
+
+
 def generate(p: Project, engines: list[str], include_negatives: bool = True, include_tests: bool = True,
              seed: int = 1234) -> None:
     pos, neg = p.path("clips", "positive"), p.path("clips", "negative")
@@ -256,14 +265,15 @@ def generate(p: Project, engines: list[str], include_negatives: bool = True, inc
     piper_test = [v for a in acc for v in PIPER[a]["test"]]
     if not p.tts_texts:
         raise RuntimeError("Add at least one 'what the voices say' line first")
+    missing = [e for e in engines if e not in available()]
+    if missing:
+        print(f"WARNING: not installed, skipped: {', '.join(missing)}", flush=True)
+        engines = [e for e in engines if e not in missing]
+    # Cheap engines and the near-miss / test sets first, so a failure in the slow engines loses nothing.
     if "piper" in engines:
         piper(p.tts_texts, pos / "piper", p.piper_count, piper_train, seed, "piper")
     if "kokoro" in engines:
         kokoro(p.tts_texts, pos / "kokoro", p.kokoro_count, acc, "train", seed, "kokoro")
-    if "clone" in engines:
-        clone(p, pos / "clone", p.clone_count, seed, "clone")
-    if "design" in engines:
-        design(p, pos / "design", p.design_count, seed, "design")
     if include_negatives and p.negatives:
         n_piper = int(p.negative_count * 0.7)
         if "piper" in engines:
@@ -274,11 +284,19 @@ def generate(p: Project, engines: list[str], include_negatives: bool = True, inc
     if include_tests:
         # Voices never used in training, so the Test tab measures how well it generalises.
         tp, tn = p.path("clips", "test_positive"), p.path("clips", "test_negative")
-        piper(p.tts_texts, tp / "piper", p.test_count, piper_test, seed + 2, "test voices piper")
-        kokoro(p.tts_texts, tp / "kokoro", p.test_count // 3, acc, "test", seed + 2, "test voices kokoro")
+        if "piper" in engines:
+            piper(p.tts_texts, tp / "piper", p.test_count, piper_test, seed + 2, "test voices piper")
+        if "kokoro" in engines:
+            kokoro(p.tts_texts, tp / "kokoro", p.test_count // 3, acc, "test", seed + 2, "test voices kokoro")
         if p.negatives:
-            piper(p.negatives, tn / "piper", p.test_count, piper_test, seed + 3, "test near-miss piper")
-            kokoro(p.negatives, tn / "kokoro", p.test_count // 3, acc, "test", seed + 3, "test near-miss kokoro")
+            if "piper" in engines:
+                piper(p.negatives, tn / "piper", p.test_count, piper_test, seed + 3, "test near-miss piper")
+            if "kokoro" in engines:
+                kokoro(p.negatives, tn / "kokoro", p.test_count // 3, acc, "test", seed + 3, "test near-miss kokoro")
+    if "clone" in engines:
+        clone(p, pos / "clone", p.clone_count, seed, "clone")
+    if "design" in engines:
+        design(p, pos / "design", p.design_count, seed, "design")
     print("Generation finished.", flush=True)
 
 

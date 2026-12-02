@@ -52,7 +52,7 @@ def start(title: str, args: list[str]) -> dict:
     STATE.mkdir(parents=True, exist_ok=True)
     stamp = time.strftime("%Y%m%d-%H%M%S")
     log = STATE / f"{stamp}.log"
-    env = child_env()
+    env = child_env("voice")
     env["WWSTUDIO_JOB_EXIT"] = str(log.with_suffix(".exit"))
     with open(log, "w") as lf:
         lf.write(f"# {title}\n# {' '.join(args)}\n")

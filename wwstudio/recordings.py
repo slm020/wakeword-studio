@@ -118,8 +118,10 @@ def split(p: Project) -> dict:
         sess = sorted((d for d in base.iterdir() if d.is_dir() and any(d.glob("*.wav"))),
                       key=lambda d: d.stat().st_mtime) if base.exists() else []
         chosen = [d for d in sess if f"{kind}/{d.name}" in hold]
-        if not chosen and len(sess) >= 2 and not hold:
+        if not chosen and len(sess) >= 2 and not any(k.startswith(kind + "/") for k in hold):
             chosen = [sess[-1]]
+            hold.add(f"{kind}/{sess[-1].name}")
+            set_holdout(p, list(hold))   # fixed from now on, so adding clips later can't move the test set
             if kind == "wake":
                 out["note"] += f"Testing on your newest wake-word session '{sess[-1].name}' (choose others in Record). "
         for d in sess:
@@ -137,5 +139,5 @@ def split(p: Project) -> dict:
     ref = rec_dir(p) / "reference"
     for d in (sorted(x for x in ref.iterdir() if x.is_dir()) if ref.exists() else []):
         if f"reference/{d.name}" not in hold:
-            out["reference"] += [f for f in sorted(d.glob("*.wav")) if f.with_suffix(".txt").exists()]
+            out["reference"] += sorted(d.glob("*.wav"))
     return out

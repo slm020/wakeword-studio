@@ -90,7 +90,7 @@ def train(p: Project, run: str | None = None, resume: bool = False) -> str:
     rows = []
     pat = re.compile(r"Cutoff ([\d.]+): frr=([\d.na]+); faph=([\d.na]+)")
     with open(log, "w") as lf:
-        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=child_env(),
+        proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=child_env("train"),
                                 bufsize=1)
         for line in proc.stdout:
             lf.write(line)

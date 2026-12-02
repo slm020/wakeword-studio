@@ -32,7 +32,7 @@ PIPELINE = ["generate", "check", "features", "train", "test", "export"]
 
 def run_in_train_env(argv: list[str]) -> int:
     """Re-run a command with the training environment's Python (TensorFlow lives there)."""
-    env = child_env()
+    env = child_env("train")
     env.pop("WWSTUDIO_JOB_EXIT", None)
     return subprocess.call([env_python("train"), "-u", "-m", "wwstudio.cli", *argv], env=env)
 
@@ -42,7 +42,7 @@ def step(argv: list[str]) -> None:
     if argv[0] in TRAIN_ENV_COMMANDS and not in_env("train"):
         code = run_in_train_env(argv)
     else:
-        env = child_env()
+        env = child_env("train" if in_env("train") else "voice")
         env.pop("WWSTUDIO_JOB_EXIT", None)
         code = subprocess.call([sys.executable, "-u", "-m", "wwstudio.cli", *argv], env=env)
     if code != 0:
@@ -54,11 +54,13 @@ def cmd_doctor(a):
     print(f"Data folder: {HOME}")
     for name in ("voice", "train"):
         py = env_python(name)
-        code = {"voice": "import torch;print('PyTorch', torch.__version__, '| GPU:', torch.cuda.get_device_name(0) "
-                         "if torch.cuda.is_available() else 'none (CPU)')",
-                "train": "import tensorflow as tf;g=tf.config.list_physical_devices('GPU');"
-                         "print('TensorFlow', tf.__version__, '| GPU:', g[0].name if g else 'none (CPU)')"}[name]
-        r = subprocess.run([py, "-c", code], capture_output=True, text=True, env=child_env())
+        code = {"voice": "import torch\nok=torch.cuda.is_available()\n"
+                         "if ok: torch.nn.functional.conv1d(torch.randn(1,4,64,device='cuda'),torch.randn(8,4,3,device='cuda')).sum().item()\n"
+                         "print('PyTorch', torch.__version__, '| GPU:', torch.cuda.get_device_name(0)+' (conv OK)' if ok else 'none (CPU)')",
+                "train": "import tensorflow as tf\ng=tf.config.list_physical_devices('GPU')\n"
+                         "if g:\n  with tf.device('/GPU:0'): float(tf.reduce_sum(tf.nn.conv2d(tf.random.normal([1,8,8,4]),tf.random.normal([3,3,4,8]),1,'SAME')))\n"
+                         "print('TensorFlow', tf.__version__, '| GPU:', g[0].name+' (conv OK)' if g else 'none (CPU)')"}[name]
+        r = subprocess.run([py, "-c", code], capture_output=True, text=True, env=child_env(name))
         out = (r.stdout.strip() or r.stderr.strip().splitlines()[-1:] or ["?"])
         print(f"{name:5s} env: {out if isinstance(out, str) else out[0]}")
     from . import data as D

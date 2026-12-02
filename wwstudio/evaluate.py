@@ -144,7 +144,9 @@ def evaluate(p: Project, model: str, label: str = "", max_ambient_hours: float |
     rng = np.random.default_rng(seed)
     noise = _noise_bank(rng)
     sets = test_sets(p)
-    result = {"model": str(model), "label": label or Path(model).parent.name, "sliding_window": N,
+    mp = Path(model)
+    default_label = mp.parent.name if mp.parent.parent.name == "runs" else mp.stem
+    result = {"model": str(model), "label": label or default_label, "sliding_window": N,
               "cutoffs": CUTOFFS, "positive": {}, "negative": {}, "near_miss_phrases": {}, "ambient": None,
               "note": sets["note"]}
 
@@ -202,6 +204,11 @@ def evaluate(p: Project, model: str, label: str = "", max_ambient_hours: float |
     if hours > 0:
         result["ambient"] = {"hours": round(hours, 2), "faph": [events[c] / hours for c in CUTOFFS]}
         print(f"tested background chatter: {hours:.2f} h", flush=True)
+    else:
+        warn = ("⚠️ No background-chatter test set (negative_datasets/dinner_party_eval/testing_ambient), so false "
+                "wake-ups per hour are unknown and the cutoff is chosen from near-misses only.")
+        result["note"] = (result["note"] + " " + warn).strip()
+        print("WARNING:", warn, flush=True)
 
     result["recommended"] = recommend(result, p.max_faph)
     result["seconds"] = round(time.time() - t0, 1)
