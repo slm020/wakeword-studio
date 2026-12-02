@@ -163,6 +163,7 @@ class WakePage(QWidget):
         pv.addWidget(self.edit)
         self.warn = lbl("", 14, 400, AMBER)
         pv.addWidget(self.warn)
+        pv.addLayout(self.accent_row())
         pv.addStretch()
         self.go = btn("Continue", "primary", self.create)
         pv.addWidget(self.go, 0, Qt.AlignLeft)
@@ -176,6 +177,7 @@ class WakePage(QWidget):
         self.phrase = lbl("", 48, 700)
         ev.addWidget(self.phrase)
         ev.addWidget(lbl("Say it out loud in the next step. I'll listen and save each one by myself.", 16, 400, DIM))
+        ev.addLayout(self.accent_row())
         ev.addStretch()
         row2 = QHBoxLayout()
         row2.addWidget(btn("Continue", "primary", self.done.emit))
@@ -183,6 +185,42 @@ class WakePage(QWidget):
         row2.addStretch()
         ev.addLayout(row2)
         self.stack.addWidget(ex)
+
+    def accent_row(self) -> QHBoxLayout:
+        """'How do you say it?' ticks: British and/or American. Used for practice voices and for sound-alike ideas."""
+        row = QHBoxLayout()
+        row.setSpacing(16)
+        row.addWidget(lbl("Accent", 14, 500, DIM, wrap=False))
+        pair = []
+        for name in ("British", "American"):
+            cb = QCheckBox(name)
+            cb.setChecked(name == "British")
+            cb.toggled.connect(self.accent_changed)
+            row.addWidget(cb)
+            pair.append(cb)
+        row.addStretch()
+        self._accent_boxes = getattr(self, "_accent_boxes", []) + [pair]
+        return row
+
+    def accent_changed(self, _=None):
+        src = self.sender()
+        pair = next((p for p in self._accent_boxes if src in p), self._accent_boxes[0])
+        if not any(c.isChecked() for c in pair):          # at least one accent
+            pair[0].setChecked(True)
+            return
+        for other in self._accent_boxes:
+            if other is not pair:
+                for c, d in zip(pair, other):
+                    d.blockSignals(True)
+                    d.setChecked(c.isChecked())
+                    d.blockSignals(False)
+        p = self.win.project
+        if p is not None and self.stack.currentIndex() == 1:
+            F.set_accents(p, pair[0].isChecked(), pair[1].isChecked())
+
+    def accents(self) -> tuple[bool, bool]:
+        b = self._accent_boxes[0]
+        return b[0].isChecked(), b[1].isChecked()
 
     def change(self):
         self.edit.clear()
@@ -194,6 +232,7 @@ class WakePage(QWidget):
         except ValueError as e:
             self.warn.setText(str(e))
             return
+        F.set_accents(p, *self.accents())
         self.win.set_project(p)
         self.done.emit()
 
@@ -203,6 +242,11 @@ class WakePage(QWidget):
             self.stack.setCurrentIndex(0)
         else:
             self.phrase.setText(p.display or p.accepted[0])
+            for pair in self._accent_boxes:
+                for c, on in zip(pair, (p.accent in ("british", "mixed"), p.accent in ("american", "mixed"))):
+                    c.blockSignals(True)
+                    c.setChecked(on)
+                    c.blockSignals(False)
             if self.stack.currentIndex() != 0 or not self.edit.text():
                 self.stack.setCurrentIndex(1)
 
@@ -220,7 +264,7 @@ class SoundsPage(QWidget):
         v.setSpacing(10)
         self.title = lbl("What sounds like it?", 28, 600)
         v.addWidget(self.title)
-        v.addWidget(lbl("Suggested using British pronunciation. Untick anything you don't want, or add your own.", 15, 400, DIM))
+        v.addWidget(lbl("Suggested for the accents you chose. Untick anything you don't want, or add your own.", 15, 400, DIM))
         cols = QHBoxLayout()
         cols.setSpacing(16)
         self.lists = {}
@@ -276,9 +320,9 @@ class SoundsPage(QWidget):
 
     def refresh(self):
         p = self.win.project
-        if p is None or self._for == (p.name, p.display):
+        if p is None or self._for == (p.name, p.display, p.accent):
             return
-        self._for = (p.name, p.display)
+        self._for = (p.name, p.display, p.accent)
         ideas = F.sound_ideas(p)
         for k in ("same", "ignore"):
             self.lists[k][0].clear()
@@ -745,10 +789,6 @@ class SettingsDialog(QDialog):
         f = QFormLayout(self)
         f.setContentsMargins(24, 24, 24, 24)
         f.setSpacing(14)
-        self.accent = QComboBox()
-        for a in ("british", "american", "mixed"):
-            self.accent.addItem(a.capitalize(), a)
-        self.accent.setCurrentIndex(self.accent.findData(p.accent))
         self.sens = QComboBox()
         for t, v in (("Fewer false wake-ups", 0.1), ("Balanced", 0.2), ("Wakes more easily", 0.5)):
             self.sens.addItem(t, v)
@@ -763,7 +803,6 @@ class SettingsDialog(QDialog):
         self.tv.setEnabled(D.tv_available())
         if not D.tv_available():
             self.tv.setToolTip("No TV audio is linked yet")
-        f.addRow("Voice accent for practice voices", self.accent)
         f.addRow("Sensitivity", self.sens)
         f.addRow("Training length", self.length)
         f.addRow("", self.tv)
@@ -774,7 +813,6 @@ class SettingsDialog(QDialog):
 
     def save(self):
         p = self.p
-        p.accent = self.accent.currentData()
         p.max_faph = float(self.sens.currentData())
         p.steps = int(self.length.currentData())
         if self.tv.isEnabled():

@@ -10,25 +10,28 @@ import subprocess
 
 from .config import DATA
 
-VOICE = "en-gb-x-rp"
+VOICES = {"british": "en-gb-x-rp", "american": "en-us"}
 COMMON = 3.0      # wordfreq zipf score: roughly "people actually say this"
-CACHE = DATA.parent / "cache" / "british_sounds.json"
 
 
-def _speak(words: list[str]) -> list[tuple]:
+def _cache(acc: str):
+    return DATA.parent / "cache" / f"{acc}_sounds.json"
+
+
+def _speak(words: list[str], acc: str = "british") -> list[tuple]:
     """British phoneme sequence for each word (one espeak call for the lot)."""
-    out = subprocess.run(["espeak-ng", "-v", VOICE, "-q", "--ipa"], input="\n".join(words) + "\n",
+    out = subprocess.run(["espeak-ng", "-v", VOICES[acc], "-q", "--ipa"], input="\n".join(words) + "\n",
                          capture_output=True, text=True, check=True).stdout.splitlines()
     if len(out) != len(words):          # espeak merged or dropped a line: split the job in half
         if len(words) == 1:
             return [_units(" ".join(out))]
         h = len(words) // 2
-        return _speak(words[:h]) + _speak(words[h:])
+        return _speak(words[:h], acc) + _speak(words[h:], acc)
     return [_units(l) for l in out]
 
 
-def _one(word: str) -> tuple:
-    r = subprocess.run(["espeak-ng", "-v", VOICE, "-q", "--ipa", word], capture_output=True, text=True).stdout
+def _one(word: str, acc: str = "british") -> tuple:
+    r = subprocess.run(["espeak-ng", "-v", VOICES[acc], "-q", "--ipa", word], capture_output=True, text=True).stdout
     return _units(r.replace("\n", " "))
 
 
@@ -44,8 +47,9 @@ def _units(ipa: str) -> tuple:
 
 
 @functools.lru_cache(maxsize=1)
-def _lexicon() -> dict[str, tuple]:
-    """Everyday words -> British sound, built once and cached on disk."""
+def _lexicon(acc: str = "british") -> dict[str, tuple]:
+    """Everyday words -> sound in that accent, built once and cached on disk."""
+    CACHE = _cache(acc)
     if CACHE.exists():
         return {w: tuple(p) for w, p in json.loads(CACHE.read_text()).items()}
     from wordfreq import top_n_list
@@ -53,7 +57,7 @@ def _lexicon() -> dict[str, tuple]:
     lex = {}
     for i in range(0, len(words), 2000):
         chunk = words[i:i + 2000]
-        for w, p in zip(chunk, _speak(chunk)):
+        for w, p in zip(chunk, _speak(chunk, acc)):
             if p:
                 lex[w] = p
     CACHE.parent.mkdir(parents=True, exist_ok=True)
@@ -62,16 +66,16 @@ def _lexicon() -> dict[str, tuple]:
 
 
 @functools.lru_cache(maxsize=1)
-def _by_sound() -> dict[tuple, list[str]]:
+def _by_sound(acc: str = "british") -> dict[tuple, list[str]]:
     out: dict[tuple, list[str]] = {}
-    for w, p in _lexicon().items():
+    for w, p in _lexicon(acc).items():
         out.setdefault(p, []).append(w)
     return out
 
 
-def sound(word: str) -> tuple:
-    lex = _lexicon()
-    return lex[word] if word in lex else _one(word)
+def sound(word: str, acc: str = "british") -> tuple:
+    lex = _lexicon(acc)
+    return lex[word] if word in lex else _one(word, acc)
 
 
 def _freq(w: str) -> float:
@@ -101,29 +105,29 @@ def _variants(word: str) -> list[str]:
     return [x for x in dict.fromkeys(out) if x != w]
 
 
-def sounds_same(phrase: str) -> list[tuple[str, bool]]:
+def _same(phrase: str, acc: str) -> list[tuple[str, bool]]:
     """Other spellings that say the same, word by word: 'hey clawed' for 'hey claude'. All ticked."""
-    by = _by_sound()
+    by = _by_sound(acc)
     words = phrase.lower().split()
     res = []
     for i, w in enumerate(words):
-        me = sound(w)
+        me = sound(w, acc)
         alts = [x for x in by.get(me, []) if x != w and _freq(x) >= COMMON - 0.5]
-        alts += [v for v in _variants(w) if sound(v) == me and v not in alts]
+        alts += [v for v in _variants(w) if sound(v, acc) == me and v not in alts]
         alts.sort(key=lambda x: -_freq(x))
         res += [" ".join(words[:i] + [a] + words[i + 1:]) for a in alts[:4]]
     return [(t, True) for t in dict.fromkeys(res)][:8]
 
 
-def sounds_close(phrase: str, limit: int = 30) -> list[str]:
+def _close(phrase: str, limit: int, acc: str) -> list[tuple[float, str]]:
     """Phrases that sound a lot like it but are not it: one word swapped for a one-sound-different everyday word."""
     words = phrase.lower().split()
-    lex = _lexicon()
+    lex = _lexicon(acc)
     scored = []
     for i, w in enumerate(words):
         if len(words) > 1 and len(w) < 4:       # greetings like 'hey' stay as they are
             continue
-        me = sound(w)
+        me = sound(w, acc)
         for x, p in lex.items():
             if x == w or p == me or abs(len(p) - len(me)) > 2:
                 continue
@@ -133,5 +137,21 @@ def sounds_close(phrase: str, limit: int = 30) -> list[str]:
                 if f >= COMMON + (0.4 if d == 2 else 0):     # looser matches must be more everyday
                     scored.append((f - 1.2 * (d - 1) + (1.5 if i == len(words) - 1 else 0),
                                    " ".join(words[:i] + [x] + words[i + 1:])))
-    scored.sort(reverse=True)
-    return list(dict.fromkeys(s for _, s in scored))[:limit]
+    return scored
+
+
+def sounds_same(phrase: str, accents: list[str] | None = None) -> list[tuple[str, bool]]:
+    """Spellings that say the same in any chosen accent, e.g. 'hey clawed' for 'hey claude'."""
+    out: list[tuple[str, bool]] = []
+    for acc in accents or ["british"]:
+        out += _same(phrase, acc)
+    return list(dict.fromkeys(out))[:8]
+
+
+def sounds_close(phrase: str, limit: int = 30, accents: list[str] | None = None) -> list[str]:
+    """Look-alike phrases in any chosen accent, nearest and most everyday first."""
+    best: dict[str, float] = {}
+    for acc in accents or ["british"]:
+        for score, text in _close(phrase, limit, acc):
+            best[text] = max(best.get(text, -99), score)
+    return [t for t, _ in sorted(best.items(), key=lambda kv: -kv[1])][:limit]

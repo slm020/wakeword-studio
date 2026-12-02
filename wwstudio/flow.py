@@ -367,6 +367,15 @@ def compare_rows(p: Project) -> tuple[list[dict], str]:
 
 
 # ------------------------------------------------------------------ sounds like
+def accent_list(p: Project) -> list[str]:
+    return ["british", "american"] if p.accent == "mixed" else [p.accent]
+
+
+def set_accents(p: Project, british: bool, american: bool) -> None:
+    p.accent = "mixed" if british and american else ("american" if american else "british")
+    p.save()
+
+
 def sound_ideas(p: Project) -> dict:
     """Lists for the 'Sounds like' step: [(text, ticked)] for spellings that should wake it and for words to ignore."""
     from . import suggest as S
@@ -375,10 +384,10 @@ def sound_ideas(p: Project) -> dict:
     mine += [t for t in p.tts_texts if t.lower() != phrase and t not in mine]
     same = [(t, True) for t in dict.fromkeys(mine)]
     have = {t for t, _ in same} | {phrase}
-    same += [(t, us and len(same) < 3) for t, us in S.sounds_same(phrase) if t not in have]
+    same += [(t, us and len(same) < 3) for t, us in S.sounds_same(phrase, accent_list(p)) if t not in have]
     ign = [(t, True) for t in p.negatives]
     have = {t for t, _ in ign}
-    new = [t for t in S.sounds_close(phrase, 60) if t not in have and t not in {s for s, _ in same}]
+    new = [t for t in S.sounds_close(phrase, 60, accent_list(p)) if t not in have and t not in {s for s, _ in same}]
     ign += [(t, i < 10) for i, t in enumerate(new[:36])]
     return {"phrase": phrase, "same": same, "ignore": ign}
 
