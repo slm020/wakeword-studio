@@ -1,10 +1,22 @@
-"""Web UI (Gradio). Every long step runs as a background job through the same CLI commands."""
+"""Web UI (Gradio): a guided, one-step-at-a-time wizard.
+
+Design rules (from usability research on wizards, onboarding and voice enrolment, see docs/UX.md):
+  * one task per screen, one obvious primary button, plain words (no engine / model jargon up front);
+  * a stepper that always shows where you are and what is done; you can't skip ahead of what's finished;
+  * the app opens on the step the project is actually at (worked out from the files on disk);
+  * everything optional lives under "Advanced"; empty states always say what to do next;
+  * recording copies the familiar "say it N times" voice-assistant set-up: a big prompt, a progress bar,
+    each clip saved the moment you stop talking.
+Every long job still runs in the background through the same CLI commands.
+"""
 from __future__ import annotations
 
+import html
 import json
-import random
+import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import gradio as gr
@@ -16,38 +28,36 @@ from . import data as D
 from . import jobs as J
 from . import recordings as R
 from . import tts as T
-from .config import HOME, Project, list_projects
+from .config import HOME, Project, list_projects, slugify
 
 WHISPER_MODELS = ["openai/whisper-tiny", "openai/whisper-base", "openai/whisper-small", "openai/whisper-medium",
                   "openai/whisper-large-v3-turbo"]
 
-HELP = """
-### How it works
-1. **Wake word**: type the phrase. *What the voices say* can use phonetic spellings (e.g. `hey dobbee`);
-   *what Whisper should hear* is the real spelling (`hey dobby`). Add **near-misses**: phrases that sound
-   *close* but are clearly different words (`hello clara`, `hello clive`). Never add exact sound-alikes
-   (`hey clawed` for `hey claude`): the model can't tell them apart and goes deaf.
-2. **Record** yourself (and anyone else who will use it): 50-100 wake words across **several sessions**
-   (different rooms, distances, moods). Whole sessions can be kept back for an honest test.
-   Read 3-5 sentences as **voice-cloning references** so OmniVoice can make thousands of clips in your voice.
-3. **Voices**: Piper (hundreds of speakers), Kokoro (natural), OmniVoice (clones of your references, and
-   invented voices from descriptions, optionally whispered).
-4. **Whisper check** drops synthetic clips that don't really say the wake word (and near-misses that do).
-5. **Train** (needs the shared datasets once: ~20 GB).
-6. **Test** the way an ESPHome speaker listens: your held-out voice, unseen synthetic voices, noise,
-   near-misses and hours of background chatter. It recommends a cutoff.
-7. **Export** the `.tflite` + `.json` for ESPHome `micro_wake_word`.
+STEP_NAMES = ["Wake word", "Your voice", "Practice voices", "Training", "Try it & install"]
+MIN_WAKE = 20          # fewest recordings of you that we let you move on with
+ROUND_SIZE = 25        # recordings per round
+N_SENTENCES = 3        # sentences read aloud so a voice clone can be made
+STEPS_PER_MIN = 780    # measured on an RTX A2000 laptop GPU
+
+CSS = """
+.ws-big {font-size: 2.2rem; font-weight: 700; text-align: center; margin: .4em 0 .1em; line-height: 1.2}
+.ws-hint {font-size: 1.15rem; text-align: center; opacity: .8; margin-bottom: .6em}
+.ws-bar {height: 14px; background: var(--border-color-primary); border-radius: 7px; overflow: hidden; margin: .4em 0}
+.ws-bar > div {height: 100%; background: var(--color-accent); transition: width .4s}
+.ws-card {border: 1px solid var(--border-color-primary); border-radius: 12px; padding: 1em 1.2em; margin: .5em 0}
+.ws-small {font-size: .9rem; opacity: .75; text-align: center}
+.ws-lead {font-size: 1.1rem}
 """
 
 
-# ------------------------------------------------------------------ helpers
+# ------------------------------------------------------------------ small helpers
 def _lines(text: str) -> list[str]:
     return [l.strip() for l in (text or "").splitlines() if l.strip()]
 
 
 def _proj(name: str) -> Project:
     if not name:
-        raise gr.Error("Create or choose a project first")
+        raise gr.Error("Start by typing your wake word on the first step")
     return Project.load(name)
 
 
@@ -63,10 +73,10 @@ def _gpu() -> str:
     try:
         import torch
         if torch.cuda.is_available():
-            return f"GPU: {torch.cuda.get_device_name(0)}"
+            return f"{torch.cuda.get_device_name(0)}"
     except Exception:
         pass
-    return "GPU: none found (CPU only: training will be slow)"
+    return ""
 
 
 def on_battery() -> bool:
@@ -92,7 +102,85 @@ def runs(p: Project) -> list[str]:
     return sorted((d.name for d in p.path("runs").glob("*") if (d / f"{p.name}.tflite").exists()), reverse=True)
 
 
-# ------------------------------------------------------------------ project
+def bar(frac: float, label: str = "") -> str:
+    frac = max(0.0, min(1.0, frac))
+    return (f"<div class='ws-bar'><div style='width:{frac * 100:.0f}%'></div></div>"
+            + (f"<div class='ws-small'>{html.escape(label)}</div>" if label else ""))
+
+
+def _wavs(folder: Path) -> list[Path]:
+    return sorted(folder.glob("*.wav")) if folder.exists() else []
+
+
+# ------------------------------------------------------------------ what has been done (read from disk)
+PHASES = [("wake", "round 1", ROUND_SIZE), ("wake", "round 2", ROUND_SIZE), ("reference", "sentences", N_SENTENCES)]
+
+
+def n_rec(p: Project, kind: str, session: str) -> int:
+    return len(_wavs(R.rec_dir(p) / kind / slugify(session)))
+
+
+def n_wake(p: Project) -> int:
+    base = R.rec_dir(p) / "wake"
+    return sum(len(_wavs(d)) for d in base.iterdir() if d.is_dir()) if base.exists() else 0
+
+
+def n_voices(p: Project) -> tuple[int, int, bool]:
+    """(kept positive clips, rejected positive clips, has the Whisper check run)."""
+    rows = [r for r in T.counts(p) if r["set"] == "positive"]
+    kept = sum(r["kept"] for r in rows)
+    rej = sum(r["rejected by Whisper"] for r in rows)
+    checked = any((d / "whisper.json").exists() for d in p.path("clips", "positive").glob("*")) if kept or rej else False
+    return kept, rej, checked
+
+
+def latest_report(p: Project):
+    for r in runs(p):
+        f = p.path("runs", r, "report.json")
+        if f.exists():
+            return r, json.loads(f.read_text())
+    return None, None
+
+
+def done_flags(p: Project | None) -> list[bool]:
+    """[wake word chosen, enough recordings, practice voices ready, trained and tested]"""
+    if p is None:
+        return [False] * 4
+    kept, _, checked = n_voices(p)
+    run, rep = latest_report(p)
+    return [True, n_wake(p) >= MIN_WAKE, kept >= 100 and checked, rep is not None]
+
+
+def reach_of(flags: list[bool]) -> int:
+    n = 0
+    for f in flags:
+        if not f:
+            break
+        n += 1
+    return n          # highest step that may be opened (0-4)
+
+
+def current_phase(p: Project):
+    for kind, sess, target in PHASES:
+        if n_rec(p, kind, sess) < target:
+            return kind, sess, target
+    return None
+
+
+def prompt_for(p: Project, kind: str, sess: str) -> tuple[str, str]:
+    """(big text, small hint) for the next recording of this phase: deterministic, so saving matches display."""
+    done = n_rec(p, kind, sess)
+    if kind == "wake":
+        phrase = (p.display or p.accepted[0] if p.accepted else "your wake word")
+        intro = ""
+        if done == 0:
+            intro = ("Stand or sit where you'd normally talk to it. " if sess == "round 1" else
+                     "Move to a different spot (another room, or further away). ")
+        return f"Say “{phrase}”", intro + R.WAKE_PROMPTS[done % len(R.WAKE_PROMPTS)]
+    return R.REFERENCE_SENTENCES[done % len(R.REFERENCE_SENTENCES)], "Read this sentence out loud, in your normal voice"
+
+
+# ------------------------------------------------------------------ step 1: project
 def project_fields(name):
     p = _proj(name)
     return (p.display, "\n".join(p.tts_texts), "\n".join(p.accepted), "\n".join(p.negatives), p.accent,
@@ -113,100 +201,134 @@ def save_project(name, display, tts, acc, neg, accent, piper, kokoro, clone, des
     p.negative_count, p.test_count, p.steps, p.clip_ms = int(negn), int(testn), int(steps), int(clip_ms)
     p.real_weight, p.real_repeat, p.max_faph, p.sliding_window = float(real_w), int(real_rep), float(max_faph), int(window)
     p.save()
-    msg = f"Saved {p.name}."
+    msg = f"✅ Saved."
     if hits:
         msg += f" ⚠️ These near-misses contain the wake word itself and will be dropped by the check: {hits}"
     return msg
 
 
-def create_project(phrase):
-    if not (phrase or "").strip():
-        raise gr.Error("Type the wake phrase, e.g. 'hello claude'")
+def start_project(phrase):
+    phrase = (phrase or "").strip()
+    if len(phrase) < 3:
+        raise gr.Error("Type the words you want to say to wake it, for example “hello computer”")
     p = Project.create(phrase)
-    return gr.update(choices=list_projects(), value=p.name), ""
+    return gr.update(choices=list_projects(), value=p.name), 1
 
 
-# ------------------------------------------------------------------ record
-def next_prompt(kind, name):
-    if kind == "reference":
-        return random.choice(R.REFERENCE_SENTENCES)
-    if kind == "negative":
-        p = Project.load(name) if name else None
-        options = (p.negatives if p and p.negatives else []) + ["(say anything ordinary, e.g. 'hello, how are you')"]
-        return random.choice(options)
-    p = Project.load(name) if name else None
-    phrase = (p.accepted[0] if p and p.accepted else "your wake word")
-    return f"**{phrase}**: {random.choice(R.WAKE_PROMPTS)}"
+def phrase_warning(phrase: str) -> str:
+    letters = re.sub(r"[^a-z]", "", (phrase or "").lower())
+    if not letters:
+        return ""
+    if len(letters) < 8:
+        return ("⚠️ That's quite short. Short wake words get set off by other words. Two or three words of "
+                "about 8+ letters in total (like “hey computer”) work much better.")
+    return ""
 
 
-def save_rec(name, kind, session, speaker, prompt, audio):
+# ------------------------------------------------------------------ step 2: record
+def save_rec(name, audio):
     p = _proj(name)
+    ph = current_phase(p)
+    if ph is None:
+        return "You've recorded everything: press **Next**."
     if audio is None:
-        raise gr.Error("Record something first")
+        return ""
+    kind, sess, _ = ph
     sr, data = audio
-    text = prompt if kind == "reference" else ""
-    q = R.save_recording(p, kind, session, np.asarray(data), int(sr), speaker, text)
-    msg = f"Saved ({q['seconds']} s)." + (f" ⚠️ {', '.join(q['problems'])}" if q["problems"] else " ✅")
-    return msg, None, next_prompt(kind, name), sessions_table(name), q["path"]
+    big, _ = prompt_for(p, kind, sess)
+    q = R.save_recording(p, kind, sess, np.asarray(data), int(sr), "me", big if kind == "reference" else "")
+    problems = [x for x in q["problems"] if not (kind == "reference" and x.startswith("long"))]
+    if problems:
+        f = Path(q["path"])
+        f.unlink(missing_ok=True)
+        f.with_suffix(".txt").unlink(missing_ok=True)
+        tips = {"too short": "that was too short, so say the whole phrase",
+                "very quiet": "that was too quiet, so move closer or speak up",
+                "clipping (too loud)": "that was too loud, so move back a little",
+                "long: say just the phrase": "say only the phrase, then stop"}
+        why = "; ".join(tips.get(x, x) for x in problems)
+        return f"🔁 Not saved: {why}. Try that one again."
+    return "✅ Got it."
 
 
-def import_recs(name, kind, session, speaker, prompt, files):
+def undo_rec(name):
+    p = _proj(name)
+    best = None
+    for kind, sess, _ in PHASES:
+        for f in _wavs(R.rec_dir(p) / kind / slugify(sess)):
+            if best is None or f.stat().st_mtime > best.stat().st_mtime:
+                best = f
+    if best is None:
+        return "Nothing to undo."
+    best.unlink()
+    best.with_suffix(".txt").unlink(missing_ok=True)
+    return "Removed your last recording."
+
+
+def import_recs(name, files):
     p = _proj(name)
     if not files:
         raise gr.Error("Choose audio files first")
-    text = ""  # imported references get transcribed by OmniVoice; the on-screen prompt is not what they say
-    res = R.import_files(p, kind, session, [f if isinstance(f, str) else f.name for f in files], speaker, text)
+    res = R.import_files(p, "wake", "imported", [f if isinstance(f, str) else f.name for f in files], "me", "")
     bad = sum(1 for r in res if r["problems"])
-    return f"Imported {len(res)} files" + (f" ({bad} with warnings)" if bad else ""), sessions_table(name)
+    return f"Imported {len(res)} files" + (f" ({bad} with warnings)" if bad else "")
 
 
-def sessions_table(name):
+def record_view(name):
+    """(prompt html, progress html, summary md)"""
     if not name:
-        return pd.DataFrame()
-    rows = R.sessions(Project.load(name))
-    return pd.DataFrame(rows or [{"kind": "", "session": "no recordings yet", "clips": 0, "testing": False}])
+        return "", "", ""
+    p = Project.load(name)
+    ph = current_phase(p)
+    total = n_wake(p)
+    if ph is None:
+        return ("<div class='ws-big'>🎉 All recorded</div><div class='ws-hint'>Press <b>Next</b> to make practice voices."
+                "</div>", bar(1, "Finished"), "")
+    kind, sess, target = ph
+    big, hint = prompt_for(p, kind, sess)
+    done = n_rec(p, kind, sess)
+    title = {"round 1": "Round 1 of 2", "round 2": "Round 2 of 2: new spot, new distance",
+             "sentences": "Last bit: read 3 sentences (so I can make copies of your voice)"}[sess]
+    prog = bar(done / target, f"{title}  ·  {done} of {target}")
+    prompt = f"<div class='ws-big'>{html.escape(big)}</div><div class='ws-hint'>{html.escape(hint)}</div>"
+    note = ""
+    if total >= MIN_WAKE and kind == "wake":
+        note = f"You can already press **Next** ({total} recordings), but more is better."
+    elif kind == "wake":
+        note = f"Keep going: I need at least {MIN_WAKE} recordings ({total} so far)."
+    return prompt, prog, note
 
 
-def holdout_choices(name):
-    if not name:
-        return gr.update(choices=[], value=[])
-    rows = R.sessions(Project.load(name))
-    keys = [f"{r['kind']}/{r['session']}" for r in rows if r["kind"] in ("wake", "negative")]
-    return gr.update(choices=keys, value=[f"{r['kind']}/{r['session']}" for r in rows if r["testing"]])
-
-
-def save_holdout(name, keys):
+# ------------------------------------------------------------------ step 3: practice voices
+def make_voices(name):
     p = _proj(name)
-    R.set_holdout(p, keys or [])
-    sp = R.split(p)
-    return (f"Training on {len(sp['train_wake'])} of your wake words, testing on {len(sp['test_wake'])}. "
-            + sp["note"]), sessions_table(name)
+    if on_battery():
+        raise gr.Error("This computer is on battery: plug it in first (voice making is heavy).")
+    engines = [e for e in T.available() if not (e == "clone" and not R.split(p)["reference"])]
+    if not engines:
+        raise gr.Error("No voice engine is installed: run ./studio doctor")
+    args = ["pipeline", p.name, "--from", "generate", "--stop", "check", "--engines", ",".join(engines)]
+    return _start("Making practice voices", args)
 
 
-def flags_table(name):
+def voices_view(name):
     if not name:
-        return pd.DataFrame()
-    rows = C.recording_flags(Project.load(name))
-    return pd.DataFrame(rows or [{"file": "", "kind": "", "session": "",
-                                  "heard": "nothing flagged (run the Whisper check to transcribe recordings)"}])
-
-
-def delete_rec(name, path):
-    p = _proj(name)
-    f = Path(path or "").resolve()
-    if not str(f).startswith(str(R.rec_dir(p).resolve())) or not f.exists():
-        raise gr.Error("Paste the full path of one of this project's recordings")
-    f.unlink()
-    f.with_suffix(".txt").unlink(missing_ok=True)
-    return f"Deleted {f.name}", sessions_table(name), flags_table(name)
-
-
-# ------------------------------------------------------------------ voices / check
-def counts_table(name):
-    if not name:
-        return pd.DataFrame()
-    rows = T.counts(Project.load(name))
-    return pd.DataFrame(rows or [{"set": "nothing generated yet", "engine": "", "kept": 0, "rejected by Whisper": 0}])
+        return "", pd.DataFrame(), "No wake word yet."
+    p = Project.load(name)
+    kept, rej, checked = n_voices(p)
+    if kept == 0 and not rej:
+        md = ("I'll now make thousands of practice recordings of other voices saying your wake word, plus "
+              "similar-sounding phrases it must ignore. Then each one is **checked by listening to it** (speech "
+              "recognition) so that badly pronounced ones are thrown away.\n\nThis can take a while "
+              "(up to an hour or so): press the button, then leave it. You can close this page; it keeps going.")
+    elif not checked:
+        md = "Voices made. Press the button again to finish the quality check."
+    else:
+        md = (f"✅ **{kept:,} good practice clips kept**, {rej:,} thrown away because they didn't clearly say "
+              f"“{(p.accepted or [''])[0]}”.")
+    rows = T.counts(p)
+    tbl = pd.DataFrame(rows or [{"set": "nothing yet", "engine": "", "kept": 0, "rejected by Whisper": 0}])
+    return md, tbl, ""
 
 
 def sample_sets(name):
@@ -219,6 +341,7 @@ def sample_sets(name):
 
 
 def samples(name, which):
+    import random
     outs = [gr.update(value=None, label="")] * 6
     if not name or not which:
         return outs
@@ -241,147 +364,117 @@ def samples(name, which):
     return outs
 
 
-def generate(name, engines, negs, tests):
-    _proj(name)
-    if not engines:
-        raise gr.Error("Pick at least one voice engine")
-    args = ["generate", name, "--engines", ",".join(engines)]
-    if not negs:
-        args.append("--no-negatives")
-    if not tests:
-        args.append("--no-tests")
-    return _start(f"Generate voices ({', '.join(engines)})", args)
-
-
-def clear_clips(name, which):
+def clear_voices(name):
     p = _proj(name)
-    T.clear(p, "all" if which == "everything" else which)
-    return f"Cleared {which}.", counts_table(name)
+    T.clear(p, "all")
+    return "Cleared: press the button to make them again."
 
 
-def rejected_table(name):
+# ------------------------------------------------------------------ step 4: training
+def train_view(name):
+    """(markdown, can_start, show_datasets)"""
     if not name:
-        return pd.DataFrame()
-    rows = C.rejected_examples(Project.load(name))
-    return pd.DataFrame(rows or [{"file": "", "set": "", "heard": "nothing rejected yet"}])
-
-
-# ------------------------------------------------------------------ data / train
-def data_status():
-    st = D.status()
-    missing = D.ready()
-    demo = (Path(st["folder"]) / ".demo").exists()
-    md = "\n".join(f"- **{k}**: {v}" for k, v in st.items())
-    if demo:
-        md += "\n\n⚠️ **This data folder holds fake demo datasets.** Models trained on it are useless."
-    md += "\n\n" + ("✅ Ready to train." if not missing else "Missing: " + ", ".join(missing))
-    return md
-
-
-def train_status(name):
+        return "", False, False
+    p = Project.load(name)
     lines = []
+    missing = D.ready()
+    can = True
+    if missing:
+        can = False
+        lines.append("📥 **One-time download needed** (the shared background sounds, about 20 GB): "
+                     "press **Download** below. Missing: " + ", ".join(missing) + ".")
     if on_battery():
-        lines.append("⚠️ **This computer is on battery.** Training takes a while: plug in first.")
-    lines.append(_gpu())
-    if name:
-        p = Project.load(name)
-        sp = R.split(p)
-        n_syn = len(list(p.path("clips", "positive").glob("*/*.wav")))
-        lines.append(f"Wake word clips: {n_syn} synthetic (after Whisper check), {len(sp['train_wake'])} of yours "
-                     f"for training, {len(sp['test_wake'])} of yours kept for testing.")
-        if sp["note"]:
-            lines.append("ℹ️ " + sp["note"])
-    return "\n\n".join(lines)
+        can = False
+        lines.append("🔌 **Plug the computer in first.** Training works the graphics card hard and a battery "
+                     "won't last. This button unlocks as soon as it's plugged in.")
+    gpu = _gpu()
+    eta = max(1, round(p.steps / STEPS_PER_MIN)) if gpu else None
+    if gpu:
+        lines.append(f"Graphics card: **{gpu}**. Expect roughly **{eta} minutes**.")
+    else:
+        lines.append("⚠️ No graphics card found, so this will take many hours.")
+    sp = R.split(p)
+    lines.append(f"Learning from {len(sp['train_wake'])} recordings of you and thousands of practice clips. "
+                 f"{len(sp['test_wake'])} of your recordings are kept back to test it fairly."
+                 + (f"\n\nℹ️ {sp['note']}" if sp["note"] else ""))
+    run, rep = latest_report(p)
+    if rep is not None:
+        lines.append("✅ You already have a trained and tested model: press **Next** to see how it did. "
+                     "You can also train again.")
+    return "\n\n".join(lines), can, bool(missing)
 
 
-def runs_table(name):
-    if not name:
-        return pd.DataFrame()
-    p = Project.load(name)
-    rows = []
-    for f in sorted(p.path("runs").glob("*/run.json"), reverse=True):
-        info = json.loads(f.read_text())
-        rep = f.parent / "report.json"
-        rec = json.loads(rep.read_text())["recommended"]["cutoff"] if rep.exists() else ""
-        rows.append({"run": info["run"], "status": info.get("status"), "steps": info.get("steps"),
-                     "started": info.get("started"), "tested cutoff": rec})
-    return pd.DataFrame(rows or [{"run": "no runs yet"}])
-
-
-# ------------------------------------------------------------------ test / export
-def _report(name, run):
+def start_training(name):
     p = _proj(name)
-    f = p.path("runs", run or "", "report.json")
-    if not run or not f.exists():
-        return p, None
-    return p, json.loads(f.read_text())
+    if on_battery():
+        raise gr.Error("Plug the computer in first.")
+    return _start("Training and testing", ["pipeline", p.name, "--from", "features"])
 
 
-def report_view(name, run, cutoff):
-    from . import evaluate as E
-    p, r = _report(name, run)
-    if r is None:
-        return "No test results for this run yet: press **Test**.", pd.DataFrame(), pd.DataFrame(), gr.update()
+# ------------------------------------------------------------------ step 5: results, try it, install
+def explain(p: Project, run: str, r: dict) -> tuple[str, str]:
+    """Plain-language verdict + details for a test report."""
     rec = r["recommended"]
-    c = cutoff if cutoff else rec["cutoff"]
-    md = (f"**Recommended cutoff: {rec['cutoff']}** ({rec['why']})." +
-          ("" if rec["met_budget"] else " ⚠️ The false wake-up budget could not be met.") +
-          (f"\n\nℹ️ {r['note']}" if r.get("note") else "") + f"\n\nShowing results at cutoff **{c}**.")
-    table = pd.DataFrame(E.summary_rows(r, c))
-    curve = []
-    for name_, v in r["positive"].items():
-        curve += [{"cutoff": x, "value": y * 100, "series": "wakes % · " + name_} for x, y in zip(r["cutoffs"], v["recall"])]
+    c = rec["cutoff"]
+    i = min(range(len(r["cutoffs"])), key=lambda k: abs(r["cutoffs"][k] - c))
+    lines, yours = [], None
+    for name, v in r["positive"].items():
+        pct = v["recall"][i] * 100
+        if name.startswith("your voice"):
+            yours = pct
+        lines.append(f"- **{name}**: woke up **{pct:.0f}%** of the time ({v['n']} clips)")
+    faph = None
     if r.get("ambient"):
-        curve += [{"cutoff": x, "value": y * 10, "series": "false wakes/hour ×10"} for x, y in
-                  zip(r["cutoffs"], r["ambient"]["faph"])]
-    return md, table, pd.DataFrame(curve), gr.update(value=rec["cutoff"]) if not cutoff else gr.update()
-
-
-def compare_table(name):
-    from . import evaluate as E
-    if not name:
-        return pd.DataFrame()
-    p = Project.load(name)
-    reports = [f for f in p.path("runs").glob("*/report.json")] + list(p.path("comparisons").glob("*.json"))
-    rows = []
-    for f in sorted(reports, key=lambda x: x.stat().st_mtime, reverse=True):
-        r = json.loads(f.read_text())
-        row = {"model": r["label"], "cutoff": r["recommended"]["cutoff"]}
-        for s in E.summary_rows(r):
-            row[s["test"].strip()] = s["result"]
-        rows.append(row)
-    return pd.DataFrame(rows or [{"model": "nothing tested yet"}])
+        faph = r["ambient"]["faph"][i]
+        if faph > 0:
+            lines.append(f"- **Background chatter**: about **one false wake-up every {1 / faph:.0f} hours**")
+        else:
+            lines.append(f"- **Background chatter**: **no false wake-ups** in {r['ambient']['hours']} hours")
+    worst = sorted(r["near_miss_phrases"].items(), key=lambda kv: -kv[1]["false_rate"][i])
+    worst = [(k, v) for k, v in worst if v["false_rate"][i] > 0.05][:3]
+    for phrase, v in worst:
+        lines.append(f"- It sometimes wakes for **“{phrase}”** ({v['false_rate'][i] * 100:.0f}% of the time)")
+    score = yours if yours is not None else (min(v["recall"][i] for v in r["positive"].values()) * 100
+                                             if r["positive"] else 0)
+    ok_faph = faph is None or faph <= max(p.max_faph * 1.5, 0.3)
+    if score >= 85 and not ok_faph:
+        head = (f"## 🟡 Wakes well, but sets itself off too often\nIt woke for you {score:.0f}% of the time, but "
+                "it also woke by mistake on background talk. Recording more of your voice, or adding more "
+                "near-miss phrases under Advanced in step 1, usually fixes this.")
+    elif score >= 85:
+        head = f"## ✅ Good: it should work well\nIt woke for you {score:.0f}% of the time."
+    elif score >= 60:
+        head = (f"## 🟡 It works, but not reliably\nIt woke for you {score:.0f}% of the time. "
+                "Going back and recording another round or two in different places usually helps most.")
+    else:
+        head = (f"## 🔴 It isn't good enough yet\nIt woke for you only {score:.0f}% of the time. "
+                "Go back to step 2 and record more of your voice (different places and moods), then train again.")
+    if r.get("note"):
+        lines.append(f"\nℹ️ {r['note']}")
+    return head + "\n\n" + "\n".join(lines), f"{c}"
 
 
 def try_it(name, run, audio, cutoff):
     from . import evaluate as E
+    from . import audio as A
     p = _proj(name)
     if audio is None or not run:
-        raise gr.Error("Choose a run and record or upload a clip")
+        return "", None
     sr, data = audio
-    from . import audio as A
     a = A.to_mono_16k(np.asarray(data), int(sr))
     t, prob = E.trace(str(p.path("runs", run, f"{p.name}.tflite")), a, p.sliding_window)
     c = float(cutoff or 0.97)
     peak = float(prob.max()) if len(prob) else 0.0
     df = pd.DataFrame({"seconds": np.round(t, 2), "probability": prob})
-    verdict = ("✅ **Would wake**" if peak > c else "❌ **Would not wake**") + f" (peak {peak:.2f}, cutoff {c})"
+    verdict = ("### ✅ That would have woken it" if peak > c else "### ❌ That would **not** have woken it") + \
+              f"  \n(score {peak:.2f}; it needs more than {c})"
     return verdict, df
-
-
-def start_test(name, run):
-    _proj(name)
-    if not run:
-        raise gr.Error("Choose a run")
-    return _start(f"Test {run}", ["test", name, "--run", run])
 
 
 def do_export(name, run, cutoff, to):
     from .cli import export
     p = _proj(name)
-    if not run:
-        raise gr.Error("Choose a run")
-    out = export(p, run, float(cutoff) if cutoff else None, to.strip() or None)
+    out = export(p, run, float(cutoff) if cutoff else None, (to or "").strip() or None)
     z = p.path("runs", run, f"{p.name}_{run}.zip")
     man = (out / f"{p.name}.json").read_text()
     yaml = f"""micro_wake_word:
@@ -391,247 +484,351 @@ def do_export(name, run, cutoff, to):
     return str(z), man, yaml
 
 
-# ------------------------------------------------------------------ job panel
-def job_panel():
+# ------------------------------------------------------------------ background job banner
+def job_banner(name):
+    """(html, visible, log text, stop-button visible)"""
     job = J.current()
-    return J.progress(job), J.tail(job)
+    if not job:
+        return "", False, "", False
+    running = job["running"]
+    failed = (not running) and job.get("exit") not in (0, 143)
+    if not running and not failed:
+        return "", False, "", False
+    p = None
+    try:
+        p = Project.load(name) if name else None
+    except Exception:
+        pass
+    prog = J.progress(job)
+    frac, label = 0.0, ""
+    m = re.search(r"training step (\d+)", prog)
+    if m and p:
+        n = int(m.group(1))
+        frac = n / max(1, p.steps)
+        el = (time.time() - job["started"]) / 60
+        label = f"training step {n:,} of {p.steps:,}" + (f" · about {max(0, el / max(frac, .01) - el):.0f} min left"
+                                                         if frac > .03 and running else "")
+    else:
+        m2 = re.search(r"([\w ]+?) (\d+)/(\d+)$", prog)
+        if m2:
+            frac = int(m2.group(2)) / max(1, int(m2.group(3)))
+            label = f"{m2.group(1).strip()} {m2.group(2)} of {m2.group(3)}"
+    title = html.escape(job["title"])
+    if running:
+        body = f"<b>⏳ {title}…</b> (you can close this page; it keeps going)" + \
+               (bar(frac, label) if label else "<div class='ws-bar'><div style='width:100%;opacity:.25'></div></div>")
+    else:
+        body = f"<b>⚠️ {title} didn't finish.</b> Open “Details” below and send me the last lines."
+    return f"<div class='ws-card'>{body}</div>", True, J.tail(job), running
 
 
 # ------------------------------------------------------------------ layout
 def build() -> gr.Blocks:
     projects = list_projects()
     with gr.Blocks(title="Wakeword Studio") as ui:
-        gr.Markdown("# 🎙️ Wakeword Studio\nTrain ESPHome wake words from your own voice plus synthetic voices.")
+        gr.Markdown("# 🎙️ Wakeword Studio\nMake your own wake word, using your own voice.")
+        step = gr.State(0)
         with gr.Row():
-            proj = gr.Dropdown(projects, value=projects[0] if projects else None, label="Project", scale=2)
-            new_phrase = gr.Textbox(label="New wake word", placeholder="hello claude", scale=2)
-            new_btn = gr.Button("Create", scale=1)
-        with gr.Accordion("Background job", open=True):
-            job_status = gr.Markdown()
-            with gr.Row():
-                job_log = gr.Textbox(lines=10, max_lines=10, label="Log (last lines)", autoscroll=True, scale=5)
-                stop_btn = gr.Button("Stop job", variant="stop", scale=1)
-        timer = gr.Timer(2.0)
-        timer.tick(job_panel, outputs=[job_status, job_log])
-        stop_btn.click(lambda: J.stop(), outputs=job_status)
+            proj = gr.Dropdown(projects, value=projects[0] if projects else None, label="Wake word project",
+                               visible=len(projects) > 1)
+        with gr.Row():
+            stepper = [gr.Button(f"{i + 1} · {n}", size="sm") for i, n in enumerate(STEP_NAMES)]
 
-        with gr.Tabs():
-            # ---------------- 1
-            with gr.Tab("1 · Wake word"):
-                with gr.Row():
-                    display = gr.Textbox(label="Name shown in ESPHome")
-                    accent = gr.Radio(["british", "american", "mixed"], label="Accent of the synthetic voices")
-                with gr.Row():
-                    tts_t = gr.Textbox(lines=4, label="What the voices SAY (one per line; phonetic spellings OK)")
-                    acc_t = gr.Textbox(lines=4, label="What Whisper should HEAR (real spellings, one per line)")
-                    neg_t = gr.Textbox(lines=4, label="Near-misses that must NOT wake it (never exact sound-alikes)")
-                with gr.Accordion("Amounts and training settings", open=False):
+        # ---- background job banner (only visible while something runs or failed)
+        with gr.Group(visible=False) as job_box:
+            job_html = gr.HTML()
+            with gr.Row():
+                with gr.Accordion("Details", open=False):
+                    job_log = gr.Textbox(lines=10, max_lines=10, show_label=False, autoscroll=True)
+                stop_btn = gr.Button("Stop", variant="stop", size="sm", scale=0)
+        timer = gr.Timer(2.0)
+
+        cols, back_btns, next_btns = [], [], []
+
+        def nav(i):
+            with gr.Row():
+                if i > 0:
+                    b = gr.Button("← Back", scale=1)
+                    back_btns.append((i, b))
+                else:
+                    gr.Markdown("")
+                if i < 4:
+                    nb = gr.Button("Next →", variant="primary", scale=3, interactive=False)
+                    next_btns.append((i, nb))
+
+        # ================= STEP 1: wake word
+        with gr.Column(visible=True) as c1:
+            cols.append(c1)
+            with gr.Column(visible=True) as welcome:
+                gr.Markdown(
+                    "## Welcome 👋\nIn a couple of hours (mostly waiting while the computer works) you'll have a wake word that your voice "
+                    "assistant answers to, trained on **your** voice.\n\n"
+                    "1. You type the words\n2. You say them out loud about 50 times\n"
+                    "3. The computer makes practice voices and learns\n4. You test it and install it\n\n"
+                    "### What do you want to say to wake it?")
+                phrase_in = gr.Textbox(show_label=False, placeholder="for example: hey computer", max_lines=1)
+                phrase_warn = gr.Markdown()
+                start_btn = gr.Button("Let's go →", variant="primary", size="lg")
+            with gr.Column(visible=False) as have_proj:
+                have_md = gr.Markdown()
+                with gr.Accordion("Start a different wake word", open=False):
+                    phrase2 = gr.Textbox(show_label=False, placeholder="another wake word", max_lines=1)
+                    start2_btn = gr.Button("Create it")
+                with gr.Accordion("Advanced: pronunciation, near-misses and every setting", open=False):
+                    gr.Markdown("Most people never need this. **Near-misses** are phrases that sound a bit like "
+                                "the wake word but must *not* wake it. Never add exact sound-alikes.")
+                    with gr.Row():
+                        display = gr.Textbox(label="Name shown in ESPHome")
+                        accent = gr.Radio(["british", "american", "mixed"], label="Accent of the practice voices")
+                    with gr.Row():
+                        tts_t = gr.Textbox(lines=4, label="How the practice voices spell it (one per line)")
+                        acc_t = gr.Textbox(lines=4, label="What counts as correct when checking (real spelling)")
+                        neg_t = gr.Textbox(lines=4, label="Near-misses that must NOT wake it")
                     with gr.Row():
                         n_piper = gr.Number(label="Piper clips", precision=0)
                         n_kokoro = gr.Number(label="Kokoro clips", precision=0)
-                        n_clone = gr.Number(label="Cloned-voice clips (OmniVoice)", precision=0)
-                        n_design = gr.Number(label="Designed-voice clips (OmniVoice)", precision=0)
+                        n_clone = gr.Number(label="Clones of your voice", precision=0)
+                        n_design = gr.Number(label="Invented voices", precision=0)
                         whisper_style = gr.Checkbox(label="Also whispered voices")
                     with gr.Row():
                         n_neg = gr.Number(label="Near-miss clips", precision=0)
                         n_test = gr.Number(label="Test clips per set", precision=0)
-                        wmodel = gr.Dropdown(WHISPER_MODELS, label="Whisper model for checking")
+                        wmodel = gr.Dropdown(WHISPER_MODELS, label="Checking model")
                     with gr.Row():
                         steps = gr.Number(label="Training steps", precision=0)
-                        clip_ms = gr.Number(label="Clip length ms (raise to 2000 for long phrases)", precision=0)
+                        clip_ms = gr.Number(label="Clip length ms (2000 for long phrases)", precision=0)
                         real_w = gr.Number(label="Weight of your recordings")
-                        real_rep = gr.Number(label="Augmented copies of each recording", precision=0)
+                        real_rep = gr.Number(label="Copies of each recording", precision=0)
                     with gr.Row():
                         max_faph = gr.Number(label="Accepted false wake-ups per hour")
                         window = gr.Number(label="ESPHome sliding window", precision=0)
                         author = gr.Textbox(label="Author (goes in the .json)")
-                save_btn = gr.Button("Save", variant="primary")
-                save_msg = gr.Markdown()
-                fields = [display, tts_t, acc_t, neg_t, accent, n_piper, n_kokoro, n_clone, n_design, whisper_style,
-                          n_neg, n_test, wmodel, steps, clip_ms, real_w, real_rep, max_faph, window, author]
-                save_btn.click(save_project, [proj] + fields, save_msg)
-                gr.Markdown(HELP)
+                    save_btn = gr.Button("Save settings")
+                    save_msg = gr.Markdown()
+                nav(0)
+        fields = [display, tts_t, acc_t, neg_t, accent, n_piper, n_kokoro, n_clone, n_design, whisper_style,
+                  n_neg, n_test, wmodel, steps, clip_ms, real_w, real_rep, max_faph, window, author]
 
-            # ---------------- 2
-            with gr.Tab("2 · Record"):
-                gr.Markdown("Use a browser on this computer, or open the HTTPS address on your phone "
-                            "(start with `--https`). Record **sessions**: one room/distance/mood per session name.")
-                with gr.Row():
-                    kind = gr.Radio([(v, k) for k, v in R.KINDS.items()], value="wake", label="What are you recording?")
-                    session = gr.Textbox(value="living room near", label="Session (room, distance...)")
-                    speaker = gr.Textbox(value="me", label="Who is speaking")
-                prompt = gr.Markdown()
-                next_btn = gr.Button("Another prompt", size="sm")
-                mic = gr.Audio(sources=["microphone", "upload"], type="numpy", label="Record")
-                with gr.Row():
-                    save_rec_btn = gr.Button("Save recording", variant="primary")
-                    rec_msg = gr.Markdown()
-                last = gr.Audio(label="Last saved (trimmed)", interactive=False)
-                with gr.Accordion("Import many files", open=False):
-                    files = gr.File(file_count="multiple", label="Audio files (any format)")
-                    imp_btn = gr.Button("Import")
-                gr.Markdown("### Sessions\nTick the sessions to **keep for testing** (never trained on).")
-                sess_tbl = gr.Dataframe(interactive=False)
-                holdout = gr.CheckboxGroup(label="Kept for testing")
-                hold_btn = gr.Button("Save test sessions")
-                hold_msg = gr.Markdown()
-                with gr.Accordion("Recordings Whisper thinks are wrong", open=False):
-                    flags = gr.Dataframe(interactive=False, wrap=True)
-                    with gr.Row():
-                        del_path = gr.Textbox(label="Recording to delete (full path from the table)", scale=4)
-                        del_btn = gr.Button("Delete", variant="stop", scale=1)
-                    del_msg = gr.Markdown()
-                next_btn.click(next_prompt, [kind, proj], prompt)
-                kind.change(next_prompt, [kind, proj], prompt)
-                save_rec_btn.click(save_rec, [proj, kind, session, speaker, prompt, mic],
-                                   [rec_msg, mic, prompt, sess_tbl, last]).then(holdout_choices, proj, holdout)
-                imp_btn.click(import_recs, [proj, kind, session, speaker, prompt, files],
-                              [rec_msg, sess_tbl]).then(holdout_choices, proj, holdout)
-                hold_btn.click(save_holdout, [proj, holdout], [hold_msg, sess_tbl])
-                del_btn.click(delete_rec, [proj, del_path], [del_msg, sess_tbl, flags])
+        # ================= STEP 2: your voice
+        with gr.Column(visible=False) as c2:
+            cols.append(c2)
+            gr.Markdown("## Say it out loud\nPress the microphone, say the words, press stop. "
+                        "It saves by itself and shows the next one.", elem_classes="ws-lead")
+            rec_prog = gr.HTML()
+            rec_prompt = gr.HTML()
+            mic = gr.Audio(sources=["microphone"], type="numpy", show_label=False, format="wav")
+            rec_msg = gr.Markdown()
+            rec_note = gr.Markdown()
+            with gr.Row():
+                undo_btn = gr.Button("↩ Undo my last recording", size="sm")
+            gr.Markdown("Round 2 is automatically kept back to test the finished model fairly, "
+                        "so don't skip it if you can.", elem_classes="ws-small")
+            with gr.Accordion("Advanced: use my phone, or upload recordings", open=False):
+                gr.Markdown("**Phone:** close this and run `./studio ui --https`, then open `https://<this computer's "
+                            "address>:7860` on the phone and accept the certificate warning once.\n\n"
+                            "**Files:** drop audio files of you saying the wake word, one phrase per file.")
+                files = gr.File(file_count="multiple", label="Audio files")
+                imp_btn = gr.Button("Import them")
+            nav(1)
 
-            # ---------------- 3
-            with gr.Tab("3 · Voices"):
-                with gr.Row():
-                    engines = gr.CheckboxGroup([("Piper (many speakers)", "piper"), ("Kokoro (natural)", "kokoro"),
-                                                ("OmniVoice: clones of your reference recordings", "clone"),
-                                                ("OmniVoice: invented voices", "design")],
-                                               value=T.available(), label="Engines (unticked ones may not be installed)")
-                    with gr.Column():
-                        gen_negs = gr.Checkbox(value=True, label="Near-miss clips too")
-                        gen_tests = gr.Checkbox(value=True, label="Test clips (voices kept out of training)")
-                gen_btn = gr.Button("Generate", variant="primary")
-                gen_msg = gr.Markdown()
-                gr.Markdown("Generating continues where it stopped. To start a set again, clear it first.")
+        # ================= STEP 3: practice voices
+        with gr.Column(visible=False) as c3:
+            cols.append(c3)
+            gr.Markdown("## Make the practice voices")
+            voices_md = gr.Markdown(elem_classes="ws-lead")
+            gen_btn = gr.Button("Make practice voices", variant="primary", size="lg")
+            gen_msg = gr.Markdown()
+            with gr.Accordion("Advanced: listen to some, see the numbers, start again", open=False):
                 cnt_tbl = gr.Dataframe(interactive=False)
                 with gr.Row():
-                    clear_which = gr.Dropdown(["everything"] + T.ENGINES, value="everything", label="Clear")
-                    clear_btn = gr.Button("Clear clips", variant="stop")
-                gr.Markdown("### Listen")
-                with gr.Row():
-                    sample_set = gr.Dropdown(label="Set")
+                    sample_set = gr.Dropdown(label="Listen to a set")
                     sample_btn = gr.Button("Random clips")
                 players = [gr.Audio(interactive=False) for _ in range(6)]
-                gen_btn.click(generate, [proj, engines, gen_negs, gen_tests], gen_msg)
-                clear_btn.click(clear_clips, [proj, clear_which], [gen_msg, cnt_tbl])
-                sample_btn.click(samples, [proj, sample_set], players)
+                clear_btn = gr.Button("Delete all practice voices and start again", variant="stop")
+            nav(2)
 
-            # ---------------- 4
-            with gr.Tab("4 · Whisper check"):
-                gr.Markdown("Transcribes every clip. Wake word clips that don't clearly say an accepted phrase, and "
-                            "near-misses that do, are moved to `rejected/` and not trained on. Your own recordings "
-                            "are only flagged (see Record).")
-                recheck = gr.Checkbox(label="Re-check rejected clips too (after changing accepted phrases)")
-                chk_btn = gr.Button("Run Whisper check", variant="primary")
-                chk_msg = gr.Markdown()
-                cnt_tbl2 = gr.Dataframe(interactive=False)
-                gr.Markdown("### Some rejected clips")
-                rej_tbl = gr.Dataframe(interactive=False, wrap=True)
-                chk_btn.click(lambda n, r: _start("Whisper check", ["check", n] + (["--recheck"] if r else [])),
-                              [proj, recheck], chk_msg)
+        # ================= STEP 4: training
+        with gr.Column(visible=False) as c4:
+            cols.append(c4)
+            gr.Markdown("## Train it")
+            train_md = gr.Markdown(elem_classes="ws-lead")
+            with gr.Column(visible=False) as data_box:
+                gr.Markdown("### One-time download")
+                dl_parts = gr.CheckboxGroup([("Room echoes (30 MB)", "rirs"),
+                                             ("Background music + sounds (~1.6 GB)", "background"),
+                                             ("Everyday speech, chatter and noise (~20 GB)", "negatives")],
+                                            value=["rirs", "background", "negatives"], label="Download")
+                dl_btn = gr.Button("Download")
+                link_dir = gr.Textbox(label="…or point at folders you already have (mit_rirs, fma_16k, negative_datasets)")
+                link_btn = gr.Button("Use those folders")
+            with gr.Row():
+                train_btn = gr.Button("Train and test it", variant="primary", size="lg", scale=3)
+                recheck_btn = gr.Button("🔌 I've plugged in: check again", scale=1)
+            train_msg = gr.Markdown()
+            nav(3)
 
-            # ---------------- 5
-            with gr.Tab("5 · Train"):
-                tr_status = gr.Markdown()
-                with gr.Accordion("Shared datasets (download once)", open=False):
-                    data_md = gr.Markdown()
-                    with gr.Row():
-                        dl_parts = gr.CheckboxGroup([("Room echoes (30 MB)", "rirs"),
-                                                     ("Background music + sounds (~1.6 GB)", "background"),
-                                                     ("Negative speech/chatter/noise (~20 GB)", "negatives")],
-                                                    value=["rirs", "background", "negatives"], label="Download")
-                        dl_btn = gr.Button("Download")
-                    with gr.Row():
-                        link_dir = gr.Textbox(label="...or use folders you already have (e.g. an old microWakeWord "
-                                                    "notebooks folder with mit_rirs, fma_16k, negative_datasets)")
-                        link_btn = gr.Button("Link")
-                with gr.Row():
-                    all_btn = gr.Button("Features → Train → Test → Export", variant="primary")
-                    train_btn = gr.Button("Train only (features first)")
-                    resume_btn = gr.Button("Resume last run")
-                tr_msg = gr.Markdown()
-                runs_tbl = gr.Dataframe(interactive=False)
-                dl_btn.click(lambda parts: _start("Download datasets", ["data", "--download", ",".join(parts)]),
-                             dl_parts, tr_msg)
-                link_btn.click(lambda d: _start("Link datasets", ["data", "--link", d]), link_dir, tr_msg)
-                all_btn.click(lambda n: _start("Features, train, test, export",
-                                               ["pipeline", _proj(n).name, "--from", "features"]), proj, tr_msg)
-                train_btn.click(lambda n: _start("Features and training",
-                                                 ["pipeline", _proj(n).name, "--from", "features", "--stop", "train"]),
-                                proj, tr_msg)
-                resume_btn.click(lambda n: _start("Resume training", ["train", _proj(n).name, "--resume"]), proj, tr_msg)
-
-            # ---------------- 6
-            with gr.Tab("6 · Test"):
-                with gr.Row():
-                    run_dd = gr.Dropdown(label="Run")
-                    test_btn = gr.Button("Test this run", variant="primary")
-                    cutoff = gr.Slider(0.5, 0.99, step=0.01, label="Cutoff to show")
-                test_msg = gr.Markdown()
-                rep_md = gr.Markdown()
+        # ================= STEP 5: results, try, install
+        with gr.Column(visible=False) as c5:
+            cols.append(c5)
+            res_md = gr.Markdown()
+            gr.Markdown("### Try it yourself\nPress the microphone, say the wake word, press stop.")
+            try_audio = gr.Audio(sources=["microphone"], type="numpy", show_label=False, format="wav")
+            try_md = gr.Markdown()
+            gr.Markdown("### Install it")
+            gr.Markdown("Download the two files, put them in your ESPHome config folder under `wake_words/`, "
+                        "and add this to the speaker's YAML:")
+            ex_yaml = gr.Code(language="yaml", show_label=False)
+            ex_file = gr.File(label="Download both files (.zip)")
+            with gr.Accordion("Advanced: details, cutoff, other runs", open=False):
+                run_dd = gr.Dropdown(label="Which training run")
                 rep_tbl = gr.Dataframe(interactive=False, wrap=True)
-                curve = gr.LinePlot(x="cutoff", y="value", color="series", title="Wake rate (%) and false wakes",
-                                    height=320)
-                with gr.Accordion("Compare with other models", open=False):
-                    other = gr.Textbox(lines=3, label="Other .tflite files to test (full paths, one per line)")
-                    cmp_btn = gr.Button("Test them")
-                    cmp_tbl = gr.Dataframe(interactive=False, wrap=True)
-                with gr.Accordion("Try it", open=True):
-                    try_audio = gr.Audio(sources=["microphone", "upload"], type="numpy", label="Say something")
-                    try_btn = gr.Button("Check")
-                    try_md = gr.Markdown()
-                    try_plot = gr.LinePlot(x="seconds", y="probability", y_lim=[0, 1], height=240)
-                test_btn.click(start_test, [proj, run_dd], test_msg)
-                run_dd.change(report_view, [proj, run_dd, gr.State(None)], [rep_md, rep_tbl, curve, cutoff])
-                cutoff.release(report_view, [proj, run_dd, cutoff], [rep_md, rep_tbl, curve, cutoff])
-                cmp_btn.click(lambda n, o: _start("Compare models", ["test", n, "--model", *_lines(o)]),
-                              [proj, other], test_msg)
-                try_btn.click(try_it, [proj, run_dd, try_audio, cutoff], [try_md, try_plot])
-
-            # ---------------- 7
-            with gr.Tab("7 · Export"):
-                with gr.Row():
-                    ex_run = gr.Dropdown(label="Run")
-                    ex_cut = gr.Number(label="Cutoff (empty = the tested recommendation)")
-                    ex_to = gr.Textbox(label="Also copy to folder (optional, e.g. a mounted ESPHome config/wake_words)")
-                ex_btn = gr.Button("Export", variant="primary")
-                ex_file = gr.File(label="Download")
+                try_plot = gr.LinePlot(x="seconds", y="probability", y_lim=[0, 1], height=220)
+                ex_cut = gr.Number(label="Cutoff (blank = the tested recommendation)")
+                ex_to = gr.Textbox(label="Also copy the files to this folder (optional)")
+                ex_btn = gr.Button("Export again")
                 ex_json = gr.Code(language="json", label="Manifest")
-                ex_yaml = gr.Code(language="yaml", label="ESPHome")
-                ex_btn.click(do_export, [proj, ex_run, ex_cut, ex_to], [ex_file, ex_json, ex_yaml])
+            nav(4)
+            cut_state = gr.State(None)
 
-        # ---------------- refreshes
-        def refresh_all(name):
-            if not name:
-                return [gr.update()] * len(fields) + [""] * 3 + [pd.DataFrame()] * 7 + [gr.update()] * 4 + [""]
-            p = Project.load(name)
-            r = runs(p)
-            return (list(project_fields(name)) + [next_prompt("wake", name), train_status(name), data_status()] +
-                    [sessions_table(name), flags_table(name), counts_table(name), counts_table(name),
-                     rejected_table(name), runs_table(name), compare_table(name)] +
-                    [holdout_choices(name), sample_sets(name),
-                     gr.update(choices=r, value=r[0] if r else None), gr.update(choices=r, value=r[0] if r else None)] +
-                    [""])
-        outs = fields + [prompt, tr_status, data_md, sess_tbl, flags, cnt_tbl, cnt_tbl2, rej_tbl, runs_tbl, cmp_tbl,
-                         holdout, sample_set, run_dd, ex_run, save_msg]
-        proj.change(refresh_all, proj, outs)
-        ui.load(refresh_all, proj, outs)
-        new_btn.click(create_project, new_phrase, [proj, new_phrase])
-        # when a job finishes, refresh the tables it changes
-        done_state = gr.State("")
+        # ------------------------------------------------------------ refresh: everything that depends on disk state
+        def refresh(name, st, seen):
+            out = {}
+            names = list_projects()
+            out[proj] = gr.update(choices=names, visible=len(names) > 1)
+            p = Project.load(name) if name and name in names else None
+            flags = done_flags(p)
+            reach = reach_of(flags)
+            st = max(0, min(int(st or 0), reach))
+            out[step] = st
+            for i, b in enumerate(stepper):
+                mark = "✔ " if i < 4 and flags[i] and i < reach else ""
+                out[b] = gr.update(value=f"{mark}{i + 1} · {STEP_NAMES[i]}", variant="primary" if i == st else "secondary",
+                                   interactive=i <= reach)
+            for i, c in enumerate(cols):
+                out[c] = gr.update(visible=i == st)
+            for i, b in next_btns:
+                out[b] = gr.update(interactive=flags[i])
+            out[welcome] = gr.update(visible=p is None)
+            out[have_proj] = gr.update(visible=p is not None)
+            if p is not None:
+                out[have_md] = (f"## Your wake word: **“{p.display or p.accepted[0]}”**\nHappy with it? Press **Next**. "
+                                f"{phrase_warning(p.accepted[0] if p.accepted else '')}")
+                prompt, prog, note = record_view(name)
+                out[rec_prompt], out[rec_prog], out[rec_note] = prompt, prog, note
+                md3, tbl3, _ = voices_view(name)
+                out[voices_md], out[cnt_tbl] = md3, tbl3
+                out[sample_set] = sample_sets(name)
+                busy = bool((J.current() or {}).get("running"))
+                kept, rej, checked = n_voices(p)
+                out[gen_btn] = gr.update(interactive=not busy,
+                                         value="Make practice voices" if not kept else
+                                         ("Finish the check" if not checked else "Make them again"))
+                md4, can, show_data = train_view(name)
+                out[train_md] = md4
+                out[train_btn] = gr.update(interactive=can and not busy)
+                out[data_box] = gr.update(visible=show_data)
+                rs = runs(p)
+                run, rep = latest_report(p)
+                out[run_dd] = gr.update(choices=rs, value=run or (rs[0] if rs else None))
+                if rep is not None:
+                    md5, cut = explain(p, run, rep)
+                    out[res_md], out[cut_state] = md5, float(cut)
+                    from . import evaluate as E
+                    out[rep_tbl] = pd.DataFrame(E.summary_rows(rep))
+                    try:
+                        z, man, yaml = do_export(name, run, None, None)
+                        out[ex_file], out[ex_json], out[ex_yaml] = z, man, yaml
+                    except SystemExit:
+                        pass
+                else:
+                    out[res_md] = ("## Nothing to show yet\nTrain the model first (step 4): this page then tells you, "
+                                   "in plain words, how well it works.")
+            else:
+                out[rec_prompt] = out[rec_prog] = out[rec_note] = ""
+            return out
 
-        def maybe_refresh(name, seen):
+        def load_fields(name):
+            if not name or name not in list_projects():
+                return [gr.update()] * len(fields)
+            return list(project_fields(name))
+
+        def auto_step(name):
+            p = Project.load(name) if name and name in list_projects() else None
             job = J.current()
-            key = f"{job['log']}:{job.get('exit')}" if job and not job["running"] else seen
-            if key == seen or not name:
-                return [seen] + [gr.update()] * 8
-            p = Project.load(name)
-            r = runs(p)
-            return [key, counts_table(name), counts_table(name), rejected_table(name), runs_table(name),
-                    compare_table(name), gr.update(choices=r, value=r[0] if r else None),
-                    gr.update(choices=r, value=r[0] if r else None), data_status()]
-        timer.tick(maybe_refresh, [proj, done_state],
-                   [done_state, cnt_tbl, cnt_tbl2, rej_tbl, runs_tbl, cmp_tbl, run_dd, ex_run, data_md])
+            if job and job["running"] and p:
+                t = job["title"].lower()
+                return 2 if "practice" in t else 3
+            return reach_of(done_flags(p))
+
+        seen = gr.State("")
+        all_outs = ([proj, step] + stepper + cols + [b for _, b in next_btns] +
+                    [welcome, have_proj, have_md, rec_prompt, rec_prog, rec_note, voices_md, cnt_tbl, sample_set,
+                     gen_btn, train_md, train_btn, data_box, run_dd, res_md, cut_state, rep_tbl, ex_file, ex_json,
+                     ex_yaml])
+        ins = [proj, step, seen]
+
+        # load / project change
+        def init(n):
+            names = list_projects()
+            n = n if n in names else (names[0] if names else None)
+            return gr.update(choices=names, value=n, visible=len(names) > 1), auto_step(n)
+
+        ui.load(init, proj, [proj, step]).then(refresh, ins, all_outs).then(load_fields, proj, fields)
+        proj.change(load_fields, proj, fields).then(refresh, ins, all_outs)
+
+        # stepper + back/next
+        for i, b in enumerate(stepper):
+            b.click(lambda i=i: i, None, step).then(refresh, ins, all_outs)
+        for i, b in back_btns:
+            b.click(lambda s: s - 1, step, step).then(refresh, ins, all_outs)
+        for i, b in next_btns:
+            b.click(lambda s: s + 1, step, step).then(refresh, ins, all_outs)
+
+        # step 1
+        phrase_in.change(phrase_warning, phrase_in, phrase_warn)
+        for b, box in ((start_btn, phrase_in), (start2_btn, phrase2)):
+            b.click(start_project, box, [proj, step]).then(load_fields, proj, fields).then(refresh, ins, all_outs)
+        phrase_in.submit(start_project, phrase_in, [proj, step]).then(load_fields, proj, fields).then(refresh, ins, all_outs)
+        save_btn.click(save_project, [proj] + fields, save_msg).then(refresh, ins, all_outs)
+
+        # step 2
+        mic.stop_recording(save_rec, [proj, mic], rec_msg).then(lambda: None, None, mic).then(refresh, ins, all_outs)
+        undo_btn.click(undo_rec, proj, rec_msg).then(refresh, ins, all_outs)
+        imp_btn.click(import_recs, [proj, files], rec_msg).then(refresh, ins, all_outs)
+
+        # step 3
+        gen_btn.click(make_voices, proj, gen_msg).then(refresh, ins, all_outs)
+        sample_btn.click(samples, [proj, sample_set], players)
+        clear_btn.click(clear_voices, proj, gen_msg).then(refresh, ins, all_outs)
+
+        # step 4
+        train_btn.click(start_training, proj, train_msg).then(refresh, ins, all_outs)
+        recheck_btn.click(lambda: None, None, None).then(refresh, ins, all_outs)
+        dl_btn.click(lambda parts: _start("Downloading datasets", ["data", "--download", ",".join(parts)]),
+                     dl_parts, train_msg)
+        link_btn.click(lambda d: _start("Linking datasets", ["data", "--link", d]), link_dir, train_msg)
+
+        # step 5
+        try_audio.stop_recording(try_it, [proj, run_dd, try_audio, cut_state], [try_md, try_plot])
+        ex_btn.click(do_export, [proj, run_dd, ex_cut, ex_to], [ex_file, ex_json, ex_yaml])
+
+        # background job banner + refresh when a job finishes
+        def tick_banner(name):
+            h, vis, log, running = job_banner(name)
+            return h, gr.update(visible=vis), log
+
+        def tick_refresh(name, st, sn):
+            job = J.current()
+            key = f"{job['log']}:{job.get('exit')}" if job and not job["running"] else sn
+            if key == sn:
+                return {seen: sn}
+            out = refresh(name, st, sn)
+            out[seen] = key
+            return out
+
+        timer.tick(tick_banner, proj, [job_html, job_box, job_log])
+        timer.tick(tick_refresh, ins, all_outs + [seen])
+        stop_btn.click(lambda: J.stop(), None, None)
     return ui
 
 
@@ -657,4 +854,5 @@ def launch(host: str = "127.0.0.1", port: int = 7860, https: bool = False) -> No
         if host == "127.0.0.1":
             host = "0.0.0.0"
         print("HTTPS on: phones will warn about the self-signed certificate once; accept it to use the microphone.")
-    build().queue().launch(server_name=host, server_port=port, allowed_paths=[str(HOME)], **kw)
+    build().queue().launch(server_name=host, server_port=port, allowed_paths=[str(HOME)], css=CSS,
+                           theme=gr.themes.Soft(), **kw)
