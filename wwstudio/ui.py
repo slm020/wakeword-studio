@@ -49,6 +49,13 @@ CSS = """
 .ws-card {border: 1px solid var(--border-color-primary); border-radius: 12px; padding: 1em 1.2em; margin: .5em 0}
 .ws-small {font-size: .9rem; opacity: .75; text-align: center}
 .ws-lead {font-size: 1.1rem}
+.ws-prompt {min-height: 9.5rem}
+.ws-prompt-wrap {min-height: 9.5rem}
+#rec-mic, #try-mic {min-height: 190px}
+/* keep Record/Stop in exactly the same place: controls first, level meter and timer underneath */
+#rec-mic .component-wrapper, #try-mic .component-wrapper {display:flex !important; flex-direction:column}
+#rec-mic .controls, #try-mic .controls {order:-1}
+.ws-msg {min-height: 3.2rem}
 .ws-head {display:flex; align-items:center; gap:.8em; margin:.2em 0 .6em}
 .ws-head .ic {font-size:2.4rem; background:var(--color-accent-soft); border-radius:16px; width:3.6rem; height:3.6rem; display:flex; align-items:center; justify-content:center}
 .ws-head h2 {margin:0; font-size:1.6rem} .ws-head p {margin:0; opacity:.75}
@@ -300,15 +307,16 @@ def record_view(name):
     ph = current_phase(p)
     total = n_wake(p)
     if ph is None:
-        return ("<div class='ws-big'>🎉 All recorded</div><div class='ws-hint'>Press <b>Next</b> to make practice voices."
-                "</div>", bar(1, "Finished"), "")
+        return ("<div class='ws-prompt'><div class='ws-big'>🎉 All recorded</div><div class='ws-hint'>Press <b>Next</b> "
+                "to make practice voices.</div></div>", bar(1, "Finished"), "")
     kind, sess, target = ph
     big, hint = prompt_for(p, kind, sess)
     done = n_rec(p, kind, sess)
     title = {"round 1": "Round 1 of 2", "round 2": "Round 2 of 2: new spot, new distance",
              "sentences": "Last bit: read 3 sentences (so I can make copies of your voice)"}[sess]
     prog = bar(done / target, f"{title}  ·  {done} of {target}")
-    prompt = f"<div class='ws-big'>{html.escape(big)}</div><div class='ws-hint'>{html.escape(hint)}</div>"
+    prompt = (f"<div class='ws-prompt'><div class='ws-big'>{html.escape(big)}</div>"
+              f"<div class='ws-hint'>{html.escape(hint)}</div></div>")
     note = ""
     if total >= MIN_WAKE and kind == "wake":
         note = f"You can already press **Next** ({total} recordings), but more is better."
@@ -635,9 +643,9 @@ def build() -> gr.Blocks:
             gr.HTML(hdr("🎤", "Say it out loud", "Press record, say the words, press stop. It saves by itself."))
             rec_prog = gr.HTML()
             rec_prompt = gr.HTML()
-            mic = gr.Audio(sources=["microphone"], type="numpy", show_label=False, format="wav")
-            rec_msg = gr.Markdown()
-            rec_note = gr.Markdown()
+            mic = gr.Audio(sources=["microphone"], type="numpy", show_label=False, format="wav", elem_id="rec-mic")
+            rec_msg = gr.Markdown(elem_classes="ws-msg")
+            rec_note = gr.Markdown(elem_classes="ws-msg")
             with gr.Row():
                 undo_btn = gr.Button("↩ Undo my last recording", size="sm")
             gr.Markdown("Round 2 is automatically kept back to test the finished model fairly, "
@@ -694,7 +702,7 @@ def build() -> gr.Blocks:
             cols.append(c5)
             res_md = gr.Markdown()
             gr.Markdown("### Try it yourself\nPress the microphone, say the wake word, press stop.")
-            try_audio = gr.Audio(sources=["microphone"], type="numpy", show_label=False, format="wav")
+            try_audio = gr.Audio(sources=["microphone"], type="numpy", show_label=False, format="wav", elem_id="try-mic")
             try_md = gr.Markdown()
             gr.Markdown("### Install it")
             gr.Markdown("Download the two files, put them in your ESPHome config folder under `wake_words/`, "
