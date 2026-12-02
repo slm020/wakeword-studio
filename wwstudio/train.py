@@ -34,6 +34,9 @@ def training_config(p: Project, run_dir: Path) -> dict:
         if (NEG / name).exists():
             feats.append({"features_dir": str(NEG / name), "sampling_weight": weight, "penalty_weight": 1.0,
                           "truth": False, "truncation_strategy": strategy, "type": "mmap"})
+    if p.tv and (NEG / "tv").exists():
+        feats.append({"features_dir": str(NEG / "tv"), "sampling_weight": float(p.tv), "penalty_weight": 1.0,
+                      "truth": False, "truncation_strategy": "random", "type": "mmap"})
     if not (NEG / "dinner_party_eval").exists():
         raise RuntimeError("negative_datasets/dinner_party_eval is missing: download the negative datasets (Data tab)")
     return {

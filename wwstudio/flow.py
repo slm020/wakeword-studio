@@ -12,7 +12,7 @@ from . import data as D
 from . import jobs as J
 from . import recordings as R
 from . import tts as T
-from .config import Project, list_projects, slugify
+from .config import HOME, Project, list_projects, slugify
 
 STEP_NAMES = ["Wake word", "Your voice", "Practice voices", "Training", "Try it"]
 MIN_WAKE = 20
@@ -58,7 +58,17 @@ def current_project(preferred: str | None = None) -> Project | None:
     names = list_projects()
     if not names:
         return None
+    if preferred is None:
+        try:
+            preferred = (HOME / "last_project").read_text().strip()
+        except OSError:
+            preferred = None
     return Project.load(preferred if preferred in names else names[0])
+
+
+def remember_project(name: str) -> None:
+    HOME.mkdir(parents=True, exist_ok=True)
+    (HOME / "last_project").write_text(name)
 
 
 def create_project(phrase: str) -> Project:
@@ -116,7 +126,7 @@ def done_flags(p: Project | None) -> list[bool]:
         return [False] * 4
     kept, _, checked = n_voices(p)
     _, rep = latest_report(p)
-    return [True, n_wake(p) >= MIN_WAKE, kept >= 100 and checked, rep is not None]
+    return [True, n_wake(p) >= MIN_WAKE, kept >= 100 and (checked or bool(p.adopted)), rep is not None]
 
 
 def reach_of(flags: list[bool]) -> int:
@@ -135,8 +145,13 @@ def job_step(job: dict | None) -> int | None:
 
 
 # ------------------------------------------------------------------ recording
+def phases(p: Project):
+    """Round 1, round 2, and (only when your voice will be cloned) three sentences."""
+    return [x for x in PHASES if x[0] != "reference" or (p.clone_count > 0 and not p.adopted)]
+
+
 def current_phase(p: Project):
-    for kind, sess, target in PHASES:
+    for kind, sess, target in phases(p):
         if n_rec(p, kind, sess) < target:
             return kind, sess, target
     return None
@@ -183,7 +198,7 @@ def save_clip(p: Project, audio_16k: np.ndarray) -> tuple[bool, str]:
 
 def undo_rec(p: Project) -> bool:
     best = None
-    for kind, sess, _ in PHASES:
+    for kind, sess, _ in phases(p):
         for f in _wavs(R.rec_dir(p) / kind / slugify(sess)):
             if best is None or f.stat().st_mtime > best.stat().st_mtime:
                 best = f
@@ -232,6 +247,8 @@ def training_args(p: Project) -> list[str]:
 
 def voices_text(p: Project) -> str:
     kept, rej, checked = n_voices(p)
+    if p.adopted and kept:
+        return f"Using the {kept:,} practice voices from your earlier training ({p.adopted}). Nothing to do here."
     if kept == 0 and not rej:
         return ("Other voices will say your wake word thousands of times, so it learns it isn't only you. "
                 "Each one is checked by listening, and poor ones are thrown away. This can take up to an hour. "
@@ -255,6 +272,8 @@ def training_info(p: Project) -> tuple[list[str], bool]:
     lines.append(f"{gpu}: expect about {max(1, round(p.steps / STEPS_PER_MIN))} minutes." if gpu else
                  "No graphics card found: this will take many hours.")
     sp = R.split(p)
+    if p.tv:
+        lines.append("TV and film dialogue is mixed into training, so it learns to ignore TV.")
     lines.append(f"Learning from {len(sp['train_wake'])} recordings of you; {len(sp['test_wake'])} are kept back to test it fairly.")
     if sp["note"]:
         lines.append(sp["note"].strip())
@@ -278,6 +297,10 @@ def explain(p: Project, r: dict) -> tuple[str, str, list[str], float]:
         faph = r["ambient"]["faph"][i]
         lines.append(f"Background chatter: about one false wake-up every {1 / faph:.0f} hours" if faph > 0 else
                      f"Background chatter: no false wake-ups in {r['ambient']['hours']} hours")
+    if r.get("tv"):
+        tf = r["tv"]["faph"][i]
+        lines.append(f"TV and films: about one false wake-up every {1 / tf:.0f} hours" if tf > 0 else
+                     f"TV and films: no false wake-ups in {r['tv']['hours']} hours")
     worst = sorted(r["near_miss_phrases"].items(), key=lambda kv: -kv[1]["false_rate"][i])
     for phrase, v in [(k, v) for k, v in worst if v["false_rate"][i] > 0.05][:3]:
         lines.append(f"It sometimes wakes for “{phrase}” ({v['false_rate'][i] * 100:.0f}%)")
@@ -296,3 +319,41 @@ ESPHOME_SNIPPET = """micro_wake_word:
   models:
     - model: wake_words/{name}.json   # put both files in your ESPHome config folder under wake_words/
 """
+
+
+# ------------------------------------------------------------------ comparing models
+def _at(r: dict, i: int) -> dict:
+    out = {"pos": {k: v["recall"][i] for k, v in r["positive"].items()},
+           "tv": r["tv"]["faph"][i] if r.get("tv") else None,
+           "chatter": r["ambient"]["faph"][i] if r.get("ambient") else None}
+    nm = [v["false_rate"][i] for v in r.get("near_miss_phrases", {}).values()]
+    out["near"] = sum(nm) / len(nm) if nm else None
+    return out
+
+
+def compare_rows(p: Project) -> tuple[list[dict], str]:
+    """One row per tested model, each at the cutoff where it wakes about as often as the others do for the same
+    test voices, so false wake-ups can be compared fairly. Returns (rows, which test voices were used)."""
+    reports = [json.loads(f.read_text()) for f in list(p.path("runs").glob("*/report.json")) +
+               list(p.path("comparisons").glob("*.json"))]
+    if not reports:
+        return [], ""
+    keys = [k for r in reports for k in r["positive"] if k.endswith("— clean")]
+    yours = [k for k in keys if k.startswith("your voice")]
+    key = yours[0] if yours else next((k for k in keys if k.startswith("British")), keys[0] if keys else None)
+    if key is None:
+        return [], ""
+    best = [max(r["positive"][key]["recall"]) for r in reports if key in r["positive"]]
+    target = min(0.9, min(best)) if best else 0.9
+    rows = []
+    for r in reports:
+        rec = r["positive"].get(key)
+        if rec is None:
+            continue
+        ok = [i for i, x in enumerate(rec["recall"]) if x >= target]
+        i = ok[-1] if ok else max(range(len(rec["recall"])), key=lambda k: rec["recall"][k])
+        m = _at(r, i)
+        rows.append({"model": r["label"], "cutoff": r["cutoffs"][i], "pos": m["pos"], "tv": m["tv"],
+                     "chatter": m["chatter"], "near": m["near"]})
+    rows.sort(key=lambda x: (x["tv"] if x["tv"] is not None else 9e9))
+    return rows, f"{key.split(' — ')[0]}, matched at about {target * 100:.0f}% wake rate"

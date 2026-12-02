@@ -10,9 +10,9 @@ from pathlib import Path
 import numpy as np
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QPainter, QPen
-from PySide6.QtWidgets import (QApplication, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
                                QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
-                               QPushButton, QSizePolicy, QStackedWidget, QVBoxLayout, QWidget)
+                               QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import flow as F
 from . import jobs as J
@@ -665,11 +665,18 @@ class SettingsDialog(QDialog):
         for t, v in (("Quick (about 10 min)", 8000), ("Normal (about 25 min)", 20000), ("Thorough (about 40 min)", 30000)):
             self.length.addItem(t, v)
         self.length.setCurrentIndex(min(range(3), key=lambda i: abs(self.length.itemData(i) - p.steps)))
+        from . import data as D
+        self.tv = QCheckBox("Ignore TV and films (mixes TV dialogue into training)")
+        self.tv.setChecked(bool(p.tv))
+        self.tv.setEnabled(D.tv_available())
+        if not D.tv_available():
+            self.tv.setToolTip("No TV audio is linked yet")
         self.ignore = QPlainTextEdit("\n".join(p.negatives))
         self.ignore.setFixedHeight(90)
         f.addRow("Voice accent for practice voices", self.accent)
         f.addRow("Sensitivity", self.sens)
         f.addRow("Training length", self.length)
+        f.addRow("", self.tv)
         f.addRow("Phrases it should ignore\n(one per line; similar-sounding, never the same words)", self.ignore)
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.save)
@@ -681,9 +688,64 @@ class SettingsDialog(QDialog):
         p.accent = self.accent.currentData()
         p.max_faph = float(self.sens.currentData())
         p.steps = int(self.length.currentData())
+        if self.tv.isEnabled():
+            p.tv, p.tv_bg = (2.0, True) if self.tv.isChecked() else (0.0, False)
         p.negatives = [l.strip() for l in self.ignore.toPlainText().splitlines() if l.strip()]
         p.save()
         self.accept()
+
+
+class CompareDialog(QDialog):
+    """All tested models side by side, each at the cutoff where they wake equally often."""
+    def __init__(self, win):
+        super().__init__(win)
+        self.win = win
+        self.setWindowTitle("Compare models")
+        self.resize(960, 420)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(24, 20, 24, 20)
+        v.setSpacing(10)
+        rows, basis = F.compare_rows(win.project)
+        v.addWidget(lbl("Compare models", 24, 600))
+        v.addWidget(lbl(f"Compared fairly: {basis}. Fewer false wake-ups is better." if rows else
+                        "Nothing tested yet. Add a model file to test it.", 14, 400, DIM))
+        cols = ["Model", "Sensitivity", "British", "American", "Your voice", "TV / hour", "Chatter / hour", "Look-alikes"]
+        t = QTableWidget(len(rows), len(cols))
+        t.setHorizontalHeaderLabels(cols)
+        t.verticalHeader().setVisible(False)
+        t.setEditTriggers(QTableWidget.NoEditTriggers)
+        t.setSelectionMode(QTableWidget.NoSelection)
+        t.horizontalHeader().setStretchLastSection(True)
+        t.setStyleSheet("QTableWidget{background:#242426;color:#F2F2F7;gridline-color:#38383A;border:1px solid #38383A;"
+                        "border-radius:8px}QHeaderView::section{background:#2C2C2E;color:#AEAEB2;border:none;"
+                        "padding:6px}QTableWidget::item{padding:6px}")
+        t.setShowGrid(False)
+        t.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        t.verticalHeader().setDefaultSectionSize(40)
+
+        def pct(pos, start):
+            vals = [x for k, x in pos.items() if k.startswith(start) and k.endswith("clean")]
+            return f"{vals[0] * 100:.0f}%" if vals else "-"
+        for r, row in enumerate(rows):
+            cells = [row["model"], f"{row['cutoff']:.2f}", pct(row["pos"], "British"), pct(row["pos"], "American"),
+                     pct(row["pos"], "your voice"), "-" if row["tv"] is None else f"{row['tv']:.2f}",
+                     "-" if row["chatter"] is None else f"{row['chatter']:.2f}",
+                     "-" if row["near"] is None else f"{row['near'] * 100:.0f}%"]
+            for c, text in enumerate(cells):
+                t.setItem(r, c, QTableWidgetItem(text))
+        t.resizeColumnsToContents()
+        v.addWidget(t, 1)
+        bb = QHBoxLayout()
+        bb.addWidget(btn("Add a model file…", "primary", self.add))
+        bb.addStretch()
+        bb.addWidget(btn("Close", None, self.accept))
+        v.addLayout(bb)
+
+    def add(self):
+        files, _ = QFileDialog.getOpenFileNames(self, "Choose model files", str(Path.home()), "Wake word models (*.tflite)")
+        if files:
+            self.accept()
+            self.win.start_job("Testing models", ["test", self.win.project.name, "--model", *files])
 
 
 # =========================================================================================== window
@@ -762,7 +824,8 @@ class MainWindow(QMainWindow):
     def build_menu(self):
         mb = self.menuBar()
         m = mb.addMenu("Wake word")
-        for text, slot in (("New wake word…", self.new_word), ("Switch wake word…", self.switch_word)):
+        for text, slot in (("New wake word…", self.new_word), ("Switch wake word…", self.switch_word),
+                           ("Compare models…", self.compare)):
             a = QAction(text, self)
             a.triggered.connect(slot)
             m.addAction(a)
@@ -778,6 +841,10 @@ class MainWindow(QMainWindow):
         a.setShortcut("Ctrl+,")
         a.triggered.connect(self.open_settings)
         s.addAction(a)
+
+    def compare(self):
+        if self.project:
+            CompareDialog(self).exec()
 
     def new_word(self):
         self.project = None
@@ -815,6 +882,7 @@ class MainWindow(QMainWindow):
     # ---- state
     def set_project(self, p: Project):
         self.project = p
+        F.remember_project(p.name)
 
     def initial_step(self) -> int:
         j = F.job_step(J.current())

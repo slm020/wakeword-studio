@@ -71,8 +71,11 @@ class Project:
     clip_ms: int = 1500
     real_weight: float = 3.0                    # sampling weight for your own recordings
     synthetic_weight: float = 2.0
-    hard_negative_weight: float = 2.0
+    hard_negative_weight: float = 3.0
     real_repeat: int = 20                       # augmented copies made of each of your recordings
+    tv: float = 0.0                             # sampling weight of TV / film dialogue negatives (0 = off, 2 = recommended)
+    tv_bg: bool = False                         # also put TV dialogue behind the wake word clips (stops "deaf in noise")
+    adopted: str = ""                           # practice clips came from an earlier training (note shown to the user)
     # testing / export
     max_faph: float = 0.2                       # false wake-ups per hour you accept when choosing the cutoff
     sliding_window: int = 5

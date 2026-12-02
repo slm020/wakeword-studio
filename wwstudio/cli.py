@@ -192,6 +192,11 @@ def cmd_pipeline(a):
         step(argv)
 
 
+def cmd_adopt(a):
+    from .adopt import adopt
+    adopt(a.word, a.src, a.note)
+
+
 def cmd_app(a):
     from .app import main
     main()
@@ -263,6 +268,8 @@ def main(argv: list[str] | None = None) -> None:
     argv = list(sys.argv[1:] if argv is None else argv)
     ap = argparse.ArgumentParser(prog="studio", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
+    s = sub.add_parser("adopt"); s.add_argument("word"); s.add_argument("--from", dest="src", required=True)
+    s.add_argument("--note", default="")
     sub.add_parser("app")
     s = sub.add_parser("ui"); s.add_argument("--host", default="127.0.0.1"); s.add_argument("--port", type=int, default=7860)
     s.add_argument("--https", action="store_true", help="self-signed HTTPS so phones can use their microphone")

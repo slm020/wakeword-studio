@@ -45,6 +45,16 @@ def ready() -> list[str]:
     return missing
 
 
+def tv_available() -> bool:
+    """TV / film dialogue negatives (and held-out test set) are linked or built."""
+    return (DATA / "negative_datasets" / "tv").exists()
+
+
+def tv_bg_dir() -> str | None:
+    d = DATA / "tv_bg"
+    return str(d) if d.exists() and any(d.glob("*.wav")) else None
+
+
 def background_dirs() -> list[str]:
     return [str(DATA / d) for d in ("fma_16k", "audioset_16k", "background")
             if (DATA / d).exists() and any((DATA / d).glob("*.wav"))]
@@ -55,7 +65,7 @@ def link(existing: str) -> list[str]:
     src = Path(existing).expanduser()
     DATA.mkdir(parents=True, exist_ok=True)
     done = []
-    for name in ["mit_rirs", "fma_16k", "audioset_16k", "negative_datasets"]:
+    for name in ["mit_rirs", "fma_16k", "audioset_16k", "negative_datasets", "tv_bg"]:
         s, d = src / name, DATA / name
         if s.exists() and not d.exists():
             d.symlink_to(s.resolve(), target_is_directory=True)

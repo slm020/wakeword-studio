@@ -12,9 +12,9 @@ from . import recordings as R
 from .config import DATA, Project
 
 
-def _augmenter(duration_s: float = 3.2):
+def _augmenter(duration_s: float = 3.2, tv_bg: bool = False):
     from microwakeword.audio.augmentation import Augmentation
-    bg = D.background_dirs()
+    bg = D.background_dirs() + ([D.tv_bg_dir()] if tv_bg and D.tv_bg_dir() else [])
     rirs = DATA / "mit_rirs"
     if not bg or not any(rirs.glob("*.wav")):
         raise RuntimeError("Background audio / room echoes missing: run the downloads in the Data tab first")
@@ -45,14 +45,14 @@ def _fingerprint(files: list[Path], extra) -> str:
     return h.hexdigest()
 
 
-def build_set(files: list[Path], out: Path, train_repeat: int = 2, label: str = "") -> bool:
+def build_set(files: list[Path], out: Path, train_repeat: int = 2, label: str = "", tv_bg: bool = False) -> bool:
     """train/validation/test spectrograms for a list of wavs. Skips work if nothing changed."""
     from microwakeword.audio.clips import Clips
     from microwakeword.audio.spectrograms import SpectrogramGeneration
     from mmap_ninja.ragged import RaggedMmap
 
     stamp = out / "inputs.sha1"
-    fp = _fingerprint(files, [train_repeat, D.background_dirs()])
+    fp = _fingerprint(files, [train_repeat, D.background_dirs(), bool(tv_bg and D.tv_bg_dir())])
     if stamp.exists() and stamp.read_text() == fp:
         print(f"{label}: unchanged, reusing features", flush=True)
         return True
@@ -65,7 +65,7 @@ def build_set(files: list[Path], out: Path, train_repeat: int = 2, label: str = 
     shutil.rmtree(out, ignore_errors=True)
     clips = Clips(input_directory=str(staging), file_pattern="*.wav", max_clip_duration_s=None,
                   remove_silence=False, random_split_seed=10, split_count=0.1)
-    aug = _augmenter()
+    aug = _augmenter(tv_bg=tv_bg)
     for split, name, repeat, slide in [("training", "train", train_repeat, 10),
                                        ("validation", "validation", 1, 10),
                                        ("testing", "test", 1, 1)]:
@@ -90,9 +90,9 @@ def build(p: Project) -> dict:
     synth_pos = sorted(p.path("clips", "positive").glob("*/*.wav"))
     synth_neg = sorted(p.path("clips", "negative").glob("*/*.wav"))
     sets = {}
-    sets["synthetic"] = build_set(synth_pos, root / "synthetic", 2, "synthetic wake word")
-    sets["real"] = build_set(rec["train_wake"], root / "real", max(2, p.real_repeat), "your wake word recordings")
-    sets["near_miss"] = build_set(synth_neg + rec["train_negative"], root / "near_miss", 2, "near-miss phrases")
+    sets["synthetic"] = build_set(synth_pos, root / "synthetic", 2, "synthetic wake word", p.tv_bg)
+    sets["real"] = build_set(rec["train_wake"], root / "real", max(2, p.real_repeat), "your wake word recordings", p.tv_bg)
+    sets["near_miss"] = build_set(synth_neg + rec["train_negative"], root / "near_miss", 2, "near-miss phrases", p.tv_bg)
     if not sets["synthetic"] and not sets["real"]:
         raise RuntimeError("No wake word clips to train on: generate voices and/or record yourself first")
     (root / "sets.json").write_text(json.dumps(sets))

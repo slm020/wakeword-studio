@@ -109,20 +109,32 @@ def _texts(folder: Path) -> dict:
     return t
 
 
+GROUP_NAMES = {"uk_heldout": "British voices (held out)", "us": "American voices (held out)"}
+
+
+def _test_voice_sets(p: Project) -> dict:
+    out = {}
+    for d in sorted(x for x in p.path("clips", "test_positive").glob("*") if x.is_dir()):
+        files = sorted(d.glob("*.wav"))
+        if files:
+            out[GROUP_NAMES.get(d.name, f"test voices ({d.name})")] = files
+    return out
+
+
 def test_sets(p: Project) -> dict:
     rec = R.split(p)
     return {
         "positive": {"your voice (held-out sessions)": rec["test_wake"],
-                     "test voices (never trained on)": sorted(p.path("clips", "test_positive").glob("*/*.wav"))},
+                     **_test_voice_sets(p)},
         "negative": {"near-misses, test voices": sorted(p.path("clips", "test_negative").glob("*/*.wav")),
                      "your near-misses (held-out)": rec["test_negative"]},
         "note": rec["note"],
     }
 
 
-def ambient_specs(max_hours: float | None = None):
+def ambient_specs(max_hours: float | None = None, name: str = "dinner_party_eval"):
     from mmap_ninja.ragged import RaggedMmap
-    root = DATA / "negative_datasets" / "dinner_party_eval"
+    root = DATA / "negative_datasets" / name
     # testing_ambient only: validation_ambient was used during training to pick the best weights
     paths = sorted((root / "testing_ambient").glob("**/*_mmap"))
     total = 0.0
@@ -189,18 +201,27 @@ def evaluate(p: Project, model: str, label: str = "", max_ambient_hours: float |
                                                    "false_rate": [float(np.mean(mxs > thresholds[c])) for c in CUTOFFS]}
         print(f"tested {name}: {len(files)} clips", flush=True)
 
-    hours, events = 0.0, {c: 0 for c in CUTOFFS}
     refractory = int(REFRACTORY_S / m.step_s)
-    for spec in ambient_specs(max_ambient_hours):
-        s = m.window_sums(np.asarray(spec), N)
-        hours += len(spec) * 0.01 / 3600
-        for c in CUTOFFS:
-            idx = np.flatnonzero(s > thresholds[c])
-            last = -10 ** 9
-            for i in idx:
-                if i - last > refractory:
-                    events[c] += 1
-                    last = i
+
+    def faph(name):
+        hours, events = 0.0, {c: 0 for c in CUTOFFS}
+        for spec in ambient_specs(max_ambient_hours, name):
+            s = m.window_sums(np.asarray(spec), N)
+            hours += len(spec) * 0.01 / 3600
+            for c in CUTOFFS:
+                idx = np.flatnonzero(s > thresholds[c])
+                last = -10 ** 9
+                for i in idx:
+                    if i - last > refractory:
+                        events[c] += 1
+                        last = i
+        return hours, events
+
+    hours, events = faph("dinner_party_eval")
+    tv_hours, tv_events = faph("tv_eval")
+    if tv_hours > 0:
+        result["tv"] = {"hours": round(tv_hours, 2), "faph": [tv_events[c] / tv_hours for c in CUTOFFS]}
+        print(f"tested TV and film dialogue: {tv_hours:.2f} h", flush=True)
     if hours > 0:
         result["ambient"] = {"hours": round(hours, 2), "faph": [events[c] / hours for c in CUTOFFS]}
         print(f"tested background chatter: {hours:.2f} h", flush=True)
@@ -251,6 +272,9 @@ def summary_rows(r: dict, cutoff: float | None = None) -> list[dict]:
     if r.get("ambient"):
         rows.append({"test": "background chatter", "clips": f"{r['ambient']['hours']} h",
                      "result": f"{r['ambient']['faph'][i]:.2f} false wakes / hour"})
+    if r.get("tv"):
+        rows.append({"test": "TV and film dialogue", "clips": f"{r['tv']['hours']} h",
+                     "result": f"{r['tv']['faph'][i]:.2f} false wakes / hour"})
     return rows
 
 
