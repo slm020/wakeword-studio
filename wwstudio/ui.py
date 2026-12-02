@@ -34,6 +34,8 @@ WHISPER_MODELS = ["openai/whisper-tiny", "openai/whisper-base", "openai/whisper-
                   "openai/whisper-large-v3-turbo"]
 
 STEP_NAMES = ["Wake word", "Your voice", "Practice voices", "Training", "Try it & install"]
+STEP_ICONS = ["✏️", "🎤", "🗣️", "🧠", "🎉"]
+EXAMPLES = ["hey computer", "okay computer", "hello assistant", "hey jarvis"]
 MIN_WAKE = 20          # fewest recordings of you that we let you move on with
 ROUND_SIZE = 25        # recordings per round
 N_SENTENCES = 3        # sentences read aloud so a voice clone can be made
@@ -47,6 +49,12 @@ CSS = """
 .ws-card {border: 1px solid var(--border-color-primary); border-radius: 12px; padding: 1em 1.2em; margin: .5em 0}
 .ws-small {font-size: .9rem; opacity: .75; text-align: center}
 .ws-lead {font-size: 1.1rem}
+.ws-head {display:flex; align-items:center; gap:.8em; margin:.2em 0 .6em}
+.ws-head .ic {font-size:2.4rem; background:var(--color-accent-soft); border-radius:16px; width:3.6rem; height:3.6rem; display:flex; align-items:center; justify-content:center}
+.ws-head h2 {margin:0; font-size:1.6rem} .ws-head p {margin:0; opacity:.75}
+.ws-cards {display:flex; gap:.8em; flex-wrap:wrap; margin:.6em 0}
+.ws-cards > div {flex:1; min-width:180px; border:1px solid var(--border-color-primary); border-radius:12px; padding:.8em 1em}
+.ws-cards .ic {font-size:1.8rem; display:block; margin-bottom:.2em}
 """
 
 
@@ -100,6 +108,16 @@ def on_battery() -> bool:
 
 def runs(p: Project) -> list[str]:
     return sorted((d.name for d in p.path("runs").glob("*") if (d / f"{p.name}.tflite").exists()), reverse=True)
+
+
+def hdr(icon: str, title: str, sub: str = "") -> str:
+    return (f"<div class='ws-head'><div class='ic'>{icon}</div><div><h2>{html.escape(title)}</h2>"
+            f"<p>{html.escape(sub)}</p></div></div>")
+
+
+def cards(items: list[tuple[str, str, str]]) -> str:
+    return "<div class='ws-cards'>" + "".join(
+        f"<div><span class='ic'>{i}</span><b>{html.escape(t)}</b><br>{html.escape(d)}</div>" for i, t, d in items) + "</div>"
 
 
 def bar(frac: float, label: str = "") -> str:
@@ -532,7 +550,7 @@ def build() -> gr.Blocks:
             proj = gr.Dropdown(projects, value=projects[0] if projects else None, label="Wake word project",
                                visible=len(projects) > 1)
         with gr.Row():
-            stepper = [gr.Button(f"{i + 1} · {n}", size="sm") for i, n in enumerate(STEP_NAMES)]
+            stepper = [gr.Button(f"{STEP_ICONS[i]} {n}", size="sm") for i, n in enumerate(STEP_NAMES)]
 
         # ---- background job banner (only visible while something runs or failed)
         with gr.Group(visible=False) as job_box:
@@ -560,13 +578,15 @@ def build() -> gr.Blocks:
         with gr.Column(visible=True) as c1:
             cols.append(c1)
             with gr.Column(visible=True) as welcome:
-                gr.Markdown(
-                    "## Welcome 👋\nIn a couple of hours (mostly waiting while the computer works) you'll have a wake word that your voice "
-                    "assistant answers to, trained on **your** voice.\n\n"
-                    "1. You type the words\n2. You say them out loud about 50 times\n"
-                    "3. The computer makes practice voices and learns\n4. You test it and install it\n\n"
-                    "### What do you want to say to wake it?")
-                phrase_in = gr.Textbox(show_label=False, placeholder="for example: hey computer", max_lines=1)
+                gr.HTML(hdr("👋", "Welcome", "Make your own wake word, trained on your own voice.")
+                        + cards([("✏️", "1. Pick the words", "Choose what you'll say."),
+                                 ("🎤", "2. Say them", "About 50 times, in two spots."),
+                                 ("🧠", "3. It learns", "The computer does the work (mostly waiting)."),
+                                 ("🎉", "4. Use it", "Try it, then install it.")]))
+                gr.Markdown("### What do you want to say to wake it?\nTap one, or type your own:")
+                with gr.Row():
+                    chips = [gr.Button(e, size="sm") for e in EXAMPLES]
+                phrase_in = gr.Textbox(show_label=False, placeholder="or type your own, e.g. hello kitchen", max_lines=1)
                 phrase_warn = gr.Markdown()
                 start_btn = gr.Button("Let's go →", variant="primary", size="lg")
             with gr.Column(visible=False) as have_proj:
@@ -612,8 +632,7 @@ def build() -> gr.Blocks:
         # ================= STEP 2: your voice
         with gr.Column(visible=False) as c2:
             cols.append(c2)
-            gr.Markdown("## Say it out loud\nPress the microphone, say the words, press stop. "
-                        "It saves by itself and shows the next one.", elem_classes="ws-lead")
+            gr.HTML(hdr("🎤", "Say it out loud", "Press record, say the words, press stop. It saves by itself."))
             rec_prog = gr.HTML()
             rec_prompt = gr.HTML()
             mic = gr.Audio(sources=["microphone"], type="numpy", show_label=False, format="wav")
@@ -634,7 +653,10 @@ def build() -> gr.Blocks:
         # ================= STEP 3: practice voices
         with gr.Column(visible=False) as c3:
             cols.append(c3)
-            gr.Markdown("## Make the practice voices")
+            gr.HTML(hdr("🗣️", "Make the practice voices", "Other voices say your wake word so it learns it isn't only you.")
+                    + cards([("🗣️", "Many voices", "Thousands of recordings of other people."),
+                             ("👂", "Quality check", "Bad ones are thrown away automatically."),
+                             ("🎯", "Look-alikes", "It also learns what NOT to wake for.")]))
             voices_md = gr.Markdown(elem_classes="ws-lead")
             gen_btn = gr.Button("Make practice voices", variant="primary", size="lg")
             gen_msg = gr.Markdown()
@@ -650,7 +672,7 @@ def build() -> gr.Blocks:
         # ================= STEP 4: training
         with gr.Column(visible=False) as c4:
             cols.append(c4)
-            gr.Markdown("## Train it")
+            gr.HTML(hdr("🧠", "Train it", "The computer learns your wake word. You just wait."))
             train_md = gr.Markdown(elem_classes="ws-lead")
             with gr.Column(visible=False) as data_box:
                 gr.Markdown("### One-time download")
@@ -702,7 +724,7 @@ def build() -> gr.Blocks:
             out[step] = st
             for i, b in enumerate(stepper):
                 mark = "✔ " if i < 4 and flags[i] and i < reach else ""
-                out[b] = gr.update(value=f"{mark}{i + 1} · {STEP_NAMES[i]}", variant="primary" if i == st else "secondary",
+                out[b] = gr.update(value=f"{mark or STEP_ICONS[i] + " "}{STEP_NAMES[i]}", variant="primary" if i == st else "secondary",
                                    interactive=i <= reach)
             for i, c in enumerate(cols):
                 out[c] = gr.update(visible=i == st)
@@ -785,6 +807,8 @@ def build() -> gr.Blocks:
             b.click(lambda s: s + 1, step, step).then(refresh, ins, all_outs)
 
         # step 1
+        for c_, e_ in zip(chips, EXAMPLES):
+            c_.click(lambda e=e_: e, None, phrase_in)
         phrase_in.change(phrase_warning, phrase_in, phrase_warn)
         for b, box in ((start_btn, phrase_in), (start2_btn, phrase2)):
             b.click(start_project, box, [proj, step]).then(load_fields, proj, fields).then(refresh, ins, all_outs)
