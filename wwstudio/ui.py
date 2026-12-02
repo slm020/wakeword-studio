@@ -70,16 +70,22 @@ def _gpu() -> str:
 
 
 def on_battery() -> bool:
+    """True only on a machine with a real system battery that is discharging / unplugged."""
+    supplies = []
     for ps in Path("/sys/class/power_supply").glob("*"):
-        try:
-            kind = (ps / "type").read_text().strip()
-            if kind == "Mains" and (ps / "online").read_text().strip() == "0":
-                return True
-            if kind == "Battery" and (ps / "status").read_text().strip() == "Discharging":
-                return True
-        except OSError:
-            continue
-    return False
+        def rd(name):
+            try:
+                return (ps / name).read_text().strip()
+            except OSError:
+                return ""
+        supplies.append({"type": rd("type"), "online": rd("online"), "status": rd("status"), "scope": rd("scope")})
+    batteries = [s for s in supplies if s["type"] == "Battery" and s["scope"] != "Device"]
+    if not batteries:
+        return False   # desktops, servers, containers: an odd 'Mains offline' entry means nothing
+    if any(b["status"] == "Discharging" for b in batteries):
+        return True
+    mains = [s for s in supplies if s["type"] == "Mains"]
+    return bool(mains) and all(m["online"] == "0" for m in mains)
 
 
 def runs(p: Project) -> list[str]:
