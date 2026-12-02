@@ -290,6 +290,21 @@ def undo_rec(name):
     return "Removed your last recording."
 
 
+def clear_recs(name):
+    """Delete every recording of the user's voice for this project (files only; practice voices are untouched)."""
+    p = _proj(name)
+    base = R.rec_dir(p)
+    n = 0
+    for f in list(base.glob("*/*/*.wav")) + list(base.glob("*/*/*.txt")):
+        f.unlink()
+        n += f.suffix == ".wav"
+    for d in list(base.glob("*/*")) + list(base.glob("*")):
+        if d.is_dir() and not any(d.iterdir()):
+            d.rmdir()
+    (base / "holdout.yaml").unlink(missing_ok=True)
+    return f"🗑️ Deleted {n} recordings. You're back at the start of round 1."
+
+
 def import_recs(name, files):
     p = _proj(name)
     if not files:
@@ -648,6 +663,12 @@ def build() -> gr.Blocks:
             rec_note = gr.Markdown(elem_classes="ws-msg")
             with gr.Row():
                 undo_btn = gr.Button("↩ Undo my last recording", size="sm")
+            with gr.Row():
+                clear_btn_rec = gr.Button("🗑️ Clear all my recordings…", size="sm", variant="stop")
+            with gr.Row(visible=False) as clear_confirm:
+                gr.Markdown("**Delete every recording of your voice for this wake word?** (Can't be undone.)")
+                clear_yes = gr.Button("Yes, delete them all", variant="stop", size="sm")
+                clear_no = gr.Button("No, keep them", size="sm")
             gr.Markdown("Round 2 is automatically kept back to test the finished model fairly, "
                         "so don't skip it if you can.", elem_classes="ws-small")
             with gr.Accordion("Advanced: use my phone, or upload recordings", open=False):
@@ -826,6 +847,12 @@ def build() -> gr.Blocks:
         # step 2
         mic.stop_recording(save_rec, [proj, mic], rec_msg).then(lambda: None, None, mic).then(refresh, ins, all_outs)
         undo_btn.click(undo_rec, proj, rec_msg).then(refresh, ins, all_outs)
+        clear_btn_rec.click(lambda: (gr.update(visible=True), gr.update(visible=False)), None,
+                            [clear_confirm, clear_btn_rec])
+        clear_no.click(lambda: (gr.update(visible=False), gr.update(visible=True)), None, [clear_confirm, clear_btn_rec])
+        clear_yes.click(clear_recs, proj, rec_msg).then(
+            lambda: (gr.update(visible=False), gr.update(visible=True)), None, [clear_confirm, clear_btn_rec]
+        ).then(refresh, ins, all_outs)
         imp_btn.click(import_recs, [proj, files], rec_msg).then(refresh, ins, all_outs)
 
         # step 3
