@@ -147,7 +147,10 @@ def job_step(job: dict | None) -> int | None:
 # ------------------------------------------------------------------ recording
 def phases(p: Project):
     """Round 1, round 2, and (only when your voice will be cloned) three sentences."""
-    return [x for x in PHASES if x[0] != "reference" or (p.clone_count > 0 and not p.adopted)]
+    base = [x for x in PHASES if x[0] != "reference" or (p.clone_count > 0 and not p.adopted)]
+    extra = [("wake", f"round {3 + i}", ROUND_SIZE) for i in range(p.extra_rounds)]
+    wake = [x for x in base if x[0] == "wake"]
+    return wake + extra + [x for x in base if x[0] != "wake"]
 
 
 def current_phase(p: Project):
@@ -171,7 +174,10 @@ def prompt_for(p: Project, kind: str, sess: str) -> tuple[str, str]:
 
 
 def phase_title(sess: str) -> str:
-    return {"round 1": "Round 1 of 2", "round 2": "Round 2 of 2", "sentences": "Last bit: read 3 sentences"}[sess]
+    if sess == "sentences":
+        return "Last bit: read 3 sentences"
+    return {"round 1": "Round 1", "round 2": "Round 2"}.get(sess, sess.capitalize()) + (
+        " (kept back for testing)" if sess == "round 2" else "")
 
 
 TIPS = {"too short": "That was too short.", "very quiet": "That was too quiet: move closer.",
@@ -188,6 +194,7 @@ def save_clip(p: Project, audio_16k: np.ndarray) -> tuple[bool, str]:
     big, _ = prompt_for(p, kind, sess)
     q = R.save_recording(p, kind, sess, audio_16k, 16000, "me", big if kind == "reference" else "")
     problems = [x for x in q["problems"] if not (kind == "reference" and x.startswith("long"))]
+    print(f"clip: {q['seconds']}s peak {q['peak']} rms {q['rms_db']} dB problems {problems}", flush=True)
     if problems:
         f = Path(q["path"])
         f.unlink(missing_ok=True)

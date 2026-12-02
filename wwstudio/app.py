@@ -73,7 +73,7 @@ class Meter(QWidget):
         self.v = 0.0
 
     def set_db(self, d: float):
-        self.v = max(0.0, min(1.0, (d + 70) / 60))
+        self.v = max(0.0, min(1.0, (d + 60) / 60))
         self.update()
 
     def paintEvent(self, _):
@@ -82,7 +82,7 @@ class Meter(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(QColor("#3A3A3C"))
         p.drawRoundedRect(QRectF(0, 0, self.width(), 8), 4, 4)
-        p.setBrush(QColor(GREEN if self.v < 0.8 else (AMBER if self.v < 0.97 else RED)))
+        p.setBrush(QColor(GREEN if self.v < 0.8 else (AMBER if self.v < 0.92 else RED)))
         p.drawRoundedRect(QRectF(0, 0, self.width() * self.v, 8), 4, 4)
 
 
@@ -578,7 +578,8 @@ class TryPage(SimplePage):
         self.try_btn = btn("Say it now to test it", None, self.try_it)
         self.copy_btn = btn("Copy ESPHome lines", None, self.copy)
         self.save_btn = btn("Save the two files…", "primary", self.save)
-        for b in (self.try_btn, self.copy_btn, self.save_btn):
+        self.more_btn = btn("Record another round", None, self.more)
+        for b in (self.try_btn, self.copy_btn, self.save_btn, self.more_btn):
             self.row.addWidget(b)
         self.row.addStretch()
         self.cutoff = 0.97
@@ -626,6 +627,12 @@ class TryPage(SimplePage):
         ok = peak > self.cutoff
         self.res.setText(("✓ That would have woken it" if ok else "✗ That would not have woken it") + f"  (score {peak:.2f})")
         self.res.setStyleSheet(f"color: {GREEN if ok else RED};")
+
+    def more(self):
+        p = self.win.project
+        p.extra_rounds += 1
+        p.save()
+        self.win.go(1)
 
     def copy(self):
         QGuiApplication.clipboard().setText(F.ESPHOME_SNIPPET.format(name=self.win.project.name))
@@ -929,8 +936,36 @@ class MainWindow(QMainWindow):
         self.tick()
 
     def show_log(self):
-        j = J.current()
-        QMessageBox.information(self, "Details", J.tail(j, 25) or "No log yet.")
+        """A live terminal view of what the running job prints."""
+        if getattr(self, "_log_win", None) and self._log_win.isVisible():
+            self._log_win.raise_()
+            return
+        d = QDialog(self)
+        d.setWindowTitle("What's happening")
+        d.resize(860, 480)
+        lay = QVBoxLayout(d)
+        lay.setContentsMargins(12, 12, 12, 12)
+        box = QPlainTextEdit()
+        box.setReadOnly(True)
+        box.setLineWrapMode(QPlainTextEdit.NoWrap)
+        box.setStyleSheet("QPlainTextEdit{background:#0B0B0C;color:#D1D1D6;border:1px solid #38383A;border-radius:8px;"
+                          "font-family:'JetBrains Mono','DejaVu Sans Mono',monospace;font-size:12px;padding:8px}")
+        lay.addWidget(box)
+
+        def update():
+            text = J.tail(J.current(), 400) or "No log yet."
+            bar = box.verticalScrollBar()
+            stick = bar.value() >= bar.maximum() - 4
+            if text != box.toPlainText():
+                box.setPlainText(text)
+                if stick:
+                    bar.setValue(bar.maximum())
+        t = QTimer(d, interval=1000, timeout=update)
+        update()
+        box.verticalScrollBar().setValue(box.verticalScrollBar().maximum())
+        t.start()
+        self._log_win = d
+        d.show()
 
     def tick(self):
         j = J.current()
@@ -949,7 +984,7 @@ class MainWindow(QMainWindow):
                 m2 = re.search(r"(\d+)/(\d+)$", prog)
                 if m2:
                     frac = int(m2.group(1)) / max(1, int(m2.group(2)))
-            self.job_text.setText((f"{j['title']}…{extra}" if running else f"{j['title']} didn't finish"))
+            self.job_text.setText((f"{j['title']}… {int(frac * 100)}%{extra}" if running and frac else f"{j['title']}…{extra}" if running else f"{j['title']} didn't finish"))
             self.job_text.setStyleSheet(f"color: {TEXT if running else AMBER};")
             self.job_bar.setVisible(running)
             self.job_bar.setMaximum(1000)
