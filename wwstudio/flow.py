@@ -378,8 +378,8 @@ def sound_ideas(p: Project) -> dict:
     same += [(t, us and len(same) < 3) for t, us in S.sounds_same(phrase) if t not in have]
     ign = [(t, True) for t in p.negatives]
     have = {t for t, _ in ign}
-    new = [t for t in S.sounds_close(phrase, 40) if t not in have and t not in {s for s, _ in same}]
-    ign += [(t, i < 10) for i, t in enumerate(new[:24])]
+    new = [t for t in S.sounds_close(phrase, 60) if t not in have and t not in {s for s, _ in same}]
+    ign += [(t, i < 10) for i, t in enumerate(new[:36])]
     return {"phrase": phrase, "same": same, "ignore": ign}
 
 
