@@ -85,7 +85,14 @@ esac
 uv pip install -q --python "$TPY" "numpy>=2.0" "datasets<4" "setuptools<81" audiomentations "$AUDIO_METADATA" \
   mmap_ninja pymicro-features pyyaml webrtcvad-wheels ai-edge-litert soundfile librosa scipy tqdm \
   huggingface_hub pyarrow
-uv pip install -q --python "$TPY" --no-deps "microwakeword @ git+https://github.com/kahrendt/microWakeWord@$MWW_COMMIT"
+# Editable install from a pinned clone: upstream's audio/ and layers/ folders have no __init__.py,
+# so a normal (non-editable) install leaves them out.
+MWW_DIR="$ENVS/microWakeWord"
+[ -d "$MWW_DIR/.git" ] || git clone -q https://github.com/kahrendt/microWakeWord "$MWW_DIR"
+git -C "$MWW_DIR" fetch -q origin
+git -C "$MWW_DIR" checkout -q "$MWW_COMMIT"
+uv pip uninstall -q --python "$TPY" microwakeword 2>/dev/null || true
+uv pip install -q --python "$TPY" --no-deps -e "$MWW_DIR"
 uv pip install -q --python "$TPY" --no-deps -e "$HERE"
 
 # ---------- voice environment ----------
