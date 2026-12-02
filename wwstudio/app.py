@@ -967,6 +967,25 @@ class MainWindow(QMainWindow):
         self._log_win = d
         d.show()
 
+    def eta_text(self, step: int) -> str:
+        """Time left from the speed over the last few minutes, smoothed and rounded so it doesn't jump around."""
+        now = time.time()
+        hist = self.__dict__.setdefault("_eta_hist", [])
+        if hist and step < hist[-1][1]:
+            hist.clear()
+            self._eta_ema = None
+        if not hist or now - hist[-1][0] >= 5:
+            hist.append((now, step))
+        del hist[:-60]
+        t0, s0 = hist[0]
+        if now - t0 < 90 or step <= s0:
+            return "  ·  working out the time left"
+        left = (self.project.steps - step) / ((step - s0) / (now - t0)) / 60
+        ema = getattr(self, "_eta_ema", None)
+        self._eta_ema = left if ema is None else ema + 0.1 * (left - ema)
+        m = max(1, int(round(self._eta_ema / 5.0)) * 5) if self._eta_ema > 7 else max(1, round(self._eta_ema))
+        return f"  ·  about {m} min left"
+
     def tick(self):
         j = J.current()
         running = bool(j and j["running"])
@@ -978,8 +997,7 @@ class MainWindow(QMainWindow):
             if m and self.project:
                 n = int(m.group(1))
                 frac = n / max(1, self.project.steps)
-                el = (time.time() - j["started"]) / 60
-                extra = f"  ·  about {max(0, el / max(frac, .01) - el):.0f} min left" if frac > .03 else ""
+                extra = self.eta_text(n)
             else:
                 m2 = re.search(r"(\d+)/(\d+)$", prog)
                 if m2:
