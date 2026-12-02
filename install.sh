@@ -110,7 +110,7 @@ case "$GPU" in
     TORCH_INDEX="https://download.pytorch.org/whl/$T" ;;
 esac
 uv pip install -q --python "$VPY" torch torchaudio --index-url "$TORCH_INDEX"
-uv pip install -q --python "$VPY" "gradio>=6,<7" PySide6 sounddevice webrtcvad-wheels cmudict wordfreq "transformers>=5.3" accelerate piper-tts kokoro "misaki[en]" \
+uv pip install -q --python "$VPY" "gradio>=6,<7" PySide6 sounddevice webrtcvad-wheels wordfreq "transformers>=5.3" accelerate piper-tts kokoro "misaki[en]" \
   soundfile librosa scipy pyyaml pandas ai-edge-litert pymicro-features mmap_ninja huggingface_hub \
   "en_core_web_sm @ https://github.com/explosion/spacy-models/releases/download/en_core_web_sm-3.8.0/en_core_web_sm-3.8.0-py3-none-any.whl"
 if [ "$OMNIVOICE" = 1 ]; then

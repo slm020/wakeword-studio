@@ -220,7 +220,7 @@ class SoundsPage(QWidget):
         v.setSpacing(10)
         self.title = lbl("What sounds like it?", 28, 600)
         v.addWidget(self.title)
-        v.addWidget(lbl("I've suggested some. Untick anything you don't want, or add your own.", 15, 400, DIM))
+        v.addWidget(lbl("Suggested using British pronunciation. Untick anything you don't want, or add your own.", 15, 400, DIM))
         cols = QHBoxLayout()
         cols.setSpacing(16)
         self.lists = {}
@@ -248,8 +248,6 @@ class SoundsPage(QWidget):
         row = QHBoxLayout()
         self.go = btn("Continue", "primary", self.save)
         row.addWidget(self.go)
-        self.more = btn("Find more online", "link", self.find_online)
-        row.addWidget(self.more)
         self.note = lbl("", 13, 400, DIM, wrap=False)
         row.addWidget(self.note)
         row.addStretch()
@@ -288,21 +286,6 @@ class SoundsPage(QWidget):
                 self._put(k, t, on)
         self.title.setText(f"What sounds like “{ideas['phrase']}”?")
         self.note.setText("Practice voices already made won't change until you make them again." if p.adopted else "")
-
-    def find_online(self):
-        p = self.win.project
-        from . import suggest as S
-        self.note.setText("Looking…")
-        QApplication.processEvents()
-        r = S.online((p.display or p.accepted[0]).lower())
-        if not (r["same"] or r["close"]):
-            self.note.setText("Couldn't reach the word service. Check your internet.")
-            return
-        for t in r["same"][:6]:
-            self._put("same", t, False)
-        for t in r["close"][:16]:
-            self._put("ignore", t, False)
-        self.note.setText("Added some unticked ideas. Only the wake word itself was sent.")
 
     def save(self):
         F.save_sounds(self.win.project, self.ticked("same"), self.ticked("ignore"))
