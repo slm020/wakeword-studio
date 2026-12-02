@@ -19,3 +19,21 @@ settings and was not usable without reading the manual. The current interface fo
 - **The app opens on the step you're really at**, worked out from the files on disk, and long jobs run in the
   background so closing the page doesn't lose anything.
 - **Results are in plain words** ("woke 9 out of 10 times, one false wake-up every 5 hours"), not tables of cutoffs.
+
+## What Apple's best products teach (rules we hold ourselves to)
+
+- **Clarity, deference, depth.** The interface helps you understand and use the content and never competes with
+  it ([HIG design principles](https://developer.apple.com/design/human-interface-guidelines/design-principles.md)).
+  The prompt you have to say is the biggest thing on screen; everything else is quiet.
+- **Understand it by using it.** Onboarding should be fast, fun and optional; people should be able to learn the
+  app by doing, with safe interactive tries and tips placed in context
+  ([HIG onboarding](https://developer.apple.com/design/human-interface-guidelines/onboarding.md)).
+- **Ask for permissions at the moment they're needed**, never up front (same page).
+- **The fast path is the default; the manual path is the fallback.** AirPods pairing is triggered by physical
+  closeness, so you never search for a device or open settings; a manual route exists only if the animation
+  doesn't appear ([Apple accessory pairing spec](https://developer.apple.com/download/files/Accessory-Proximity-Triggered-Pairing-Specification.pdf),
+  [AirPods support](https://support.apple.com/guide/airpods/dev7c85810f2/26/web)).
+- **One tap hides a lot of work.** The user sees one button; the system does detection, identity and set-up
+  behind it. Our equivalent: one "Start" that listens, detects, saves and advances by itself.
+- **Hardware and software designed together** means nothing is left for the user to reconcile; we choose
+  settings (sensitivity, accents, near-misses) for them and keep the knobs under Advanced.
