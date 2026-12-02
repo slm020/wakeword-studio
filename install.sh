@@ -84,7 +84,7 @@ esac
 # microWakeWord's own dependency list, minus tensorflow (so a ROCm build is never replaced)
 uv pip install -q --python "$TPY" "numpy>=2.0" "datasets<4" "setuptools<81" audiomentations "$AUDIO_METADATA" \
   mmap_ninja pymicro-features pyyaml webrtcvad-wheels ai-edge-litert soundfile librosa scipy tqdm \
-  huggingface_hub pyarrow
+  huggingface_hub pyarrow tensorboard
 # Editable install from a pinned clone: upstream's audio/ and layers/ folders have no __init__.py,
 # so a normal (non-editable) install leaves them out.
 MWW_DIR="$ENVS/microWakeWord"
