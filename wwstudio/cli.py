@@ -240,10 +240,12 @@ def cmd_demo_negatives(a):
     specs = [features(c) for c in clips]
     neg = DATA / "negative_datasets"
     for split, part in (("training", specs[:40]), ("validation", specs[40:50]), ("testing", specs[50:])):
+        (neg / "speech" / split).mkdir(parents=True, exist_ok=True)
         RaggedMmap.from_lists(str(neg / "speech" / split / "speech_mmap"), part)
     long = np.concatenate(clips + [rng.normal(0, 0.02, A.SR * 30).astype(np.float32)])
     spec = features(long)
     for split in ("testing_ambient", "validation_ambient"):
+        (neg / "dinner_party_eval" / split).mkdir(parents=True, exist_ok=True)
         RaggedMmap.from_lists(str(neg / "dinner_party_eval" / split / "dinner_party_eval_mmap"), [spec])
     (DATA / ".demo").write_text("fake datasets for the install self-test\n")
     print("Demo datasets ready.", flush=True)

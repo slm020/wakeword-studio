@@ -1,0 +1,20 @@
+# Wakeword Studio for AMD GPUs (ROCm 6.4).
+#   podman build -f containers/Containerfile.amd -t wakeword-studio:amd .
+#   podman run --rm -it --device /dev/kfd --device /dev/dri --group-add keep-groups \
+#       --security-opt seccomp=unconfined -p 7860:7860 -v ~/wakeword-studio-data:/data:Z wakeword-studio:amd
+#   (Docker: use --group-add video instead of keep-groups)
+# Needs the amdgpu kernel driver on the host; ROCm itself comes inside the image.
+# Your GPU must be supported by ROCm 6.4 (Radeon RX 7000/9000 and Instinct; RX 6000 usually works with
+# HSA_OVERRIDE_GFX_VERSION=10.3.0 added via -e).
+FROM docker.io/rocm/dev-ubuntu-24.04:6.4.1-complete
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git ffmpeg espeak-ng openssl \
+    && rm -rf /var/lib/apt/lists/*
+ENV UV_PYTHON_INSTALL_DIR=/opt/python PATH=/root/.local/bin:$PATH
+WORKDIR /app
+COPY . /app
+RUN ./install.sh --gpu amd --rocm 6.4 && rm -rf /root/.cache/uv
+ENV WWSTUDIO_HOME=/data HF_HOME=/data/hf
+VOLUME /data
+EXPOSE 7860
+CMD ["./studio", "ui", "--host", "0.0.0.0"]

@@ -1,0 +1,17 @@
+# Wakeword Studio for NVIDIA GPUs.
+#   podman build -f containers/Containerfile.nvidia -t wakeword-studio:nvidia .
+#   podman run --rm -it --device nvidia.com/gpu=all -p 7860:7860 -v ~/wakeword-studio-data:/data:Z wakeword-studio:nvidia
+#   (Docker: docker run --rm -it --gpus all -p 7860:7860 -v ~/wakeword-studio-data:/data wakeword-studio:nvidia)
+# Needs the NVIDIA driver and nvidia-container-toolkit on the host. CUDA itself comes inside the image.
+FROM docker.io/library/debian:trixie-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates curl git ffmpeg espeak-ng openssl \
+    && rm -rf /var/lib/apt/lists/*
+ENV UV_PYTHON_INSTALL_DIR=/opt/python PATH=/root/.local/bin:$PATH
+WORKDIR /app
+COPY . /app
+RUN ./install.sh --gpu nvidia && rm -rf /root/.cache/uv
+ENV WWSTUDIO_HOME=/data HF_HOME=/data/hf
+VOLUME /data
+EXPOSE 7860
+CMD ["./studio", "ui", "--host", "0.0.0.0"]
