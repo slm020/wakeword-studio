@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Wakeword Studio launcher: runs the app from the voice environment.
-#   ./studio ui            start the web UI (http://localhost:7860)
+#   ./studio app           start the desktop app
+#   ./studio ui            start the old web UI (http://localhost:7860)
 #   ./studio --help        all commands
 HERE="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)"
 PY="$HERE/.envs/voice/bin/python"
