@@ -375,7 +375,7 @@ def sound_ideas(p: Project) -> dict:
     mine += [t for t in p.tts_texts if t.lower() != phrase and t not in mine]
     same = [(t, True) for t in dict.fromkeys(mine)]
     have = {t for t, _ in same} | {phrase}
-    same += [(t, len(same) < 3) for t in S.sounds_same(phrase) if t not in have]
+    same += [(t, us and len(same) < 3) for t, us in S.sounds_same(phrase) if t not in have]
     ign = [(t, True) for t in p.negatives]
     have = {t for t, _ in ign}
     new = [t for t in S.sounds_close(phrase, 40) if t not in have and t not in {s for s, _ in same}]

@@ -12,6 +12,24 @@ import urllib.request
 COMMON = 2.8     # wordfreq zipf score: roughly "people actually say this"
 
 
+VOWELS = {"AA", "AE", "AH", "AO", "AW", "AY", "EH", "ER", "EY", "IH", "IY", "OW", "OY", "UH", "UW"}
+
+
+def _strip(pr) -> tuple:
+    return tuple(re.sub(r"\d", "", x) for x in pr)
+
+
+def british(ph: tuple) -> tuple:
+    """Rough standard-British sound (non-rhotic): an 'r' not followed by a vowel is not pronounced, so
+    'cord' = 'Claude' = 'chord', 'lord' = 'laud'. The CMU dictionary itself is American."""
+    out = []
+    for i, x in enumerate(ph):
+        if x == "R" and (i + 1 >= len(ph) or ph[i + 1] not in VOWELS) and i > 0:
+            continue
+        out.append(x)
+    return tuple(out)
+
+
 @functools.lru_cache(maxsize=1)
 def _dict():
     import cmudict
@@ -19,8 +37,18 @@ def _dict():
     by_phones: dict[tuple, list[str]] = {}
     for w, prons in d.items():
         for pr in prons:
-            by_phones.setdefault(tuple(re.sub(r"\d", "", x) for x in pr), []).append(w)
+            by_phones.setdefault(_strip(pr), []).append(w)
     return d, by_phones
+
+
+@functools.lru_cache(maxsize=1)
+def _by_british():
+    d, _ = _dict()
+    out: dict[tuple, list[str]] = {}
+    for w, prons in d.items():
+        for pr in prons:
+            out.setdefault(british(_strip(pr)), []).append(w)
+    return out
 
 
 def _freq(w: str) -> float:
@@ -82,39 +110,50 @@ def _variants(word: str) -> list[str]:
     return [x for x in dict.fromkeys(out) if x != w]
 
 
-def sounds_same(phrase: str) -> list[str]:
-    """Other spellings of the phrase, word by word ('hey clawed' for 'hey claude')."""
+def sounds_same(phrase: str) -> list[tuple[str, bool]]:
+    """Other spellings of the phrase, word by word, as (text, tick it?). Same in any accent = ticked;
+    same only in a British accent ('hey cord' for 'hey claude') = offered but unticked."""
     _, by = _dict()
+    bb = _by_british()
     words = phrase.lower().split()
     alts = []
     for w in words:
-        pr = phones_of(w)
-        opts = {w}
+        opts: dict[str, bool] = {w: True}
         if _phones(w):
             for p in _phones(w):
-                opts.update(x for x in by.get(p, []) if (_freq(x) >= 3.0 or x == w) and x.isalpha())
+                for x in by.get(p, []):
+                    if (_freq(x) >= 3.0 or x == w) and x.isalpha():
+                        opts[x] = True
+                for x in bb.get(british(p), []):
+                    if x not in opts and _freq(x) >= 3.0 and x.isalpha():
+                        opts[x] = False
         else:
-            opts.update(_variants(w))
-        alts.append(sorted(opts, key=lambda x: (x != w, -_freq(x))))
+            for x in _variants(w):
+                opts[x] = True
+        alts.append(sorted(opts.items(), key=lambda kv: (kv[0] != w, not kv[1], -_freq(kv[0]))))
     out = []
     for i, w in enumerate(words):
-        for a in alts[i][1:4]:
-            out.append(" ".join(words[:i] + [a] + words[i + 1:]))
-    return [o for o in dict.fromkeys(out) if o != phrase.lower()][:8]
+        for a, us in alts[i][1:5]:
+            out.append((" ".join(words[:i] + [a] + words[i + 1:]), us))
+    seen, res = set(), []
+    for t, us in out:
+        if t != phrase.lower() and t not in seen:
+            seen.add(t)
+            res.append((t, us))
+    return res[:8]
 
 
 def sounds_close(phrase: str, limit: int = 30) -> list[str]:
     """Phrases that sound a lot like it but are not it: change one word to a near-sounding everyday word."""
     _, by = _dict()
     words = phrase.lower().split()
-    same = {p for w in words for p in (phones_of(w) or [])}
     scored = []
     for i, w in enumerate(words):
-        mine = phones_of(w)
+        mine = [british(m) for m in phones_of(w)]
         if not mine or (len(words) > 1 and len(w) < 4):     # greetings like 'hey' stay as they are
             continue
         seen = set()
-        for p, ws in by.items():
+        for p, ws in _by_british().items():
             if not any(_edit1(p, m) for m in mine) or p in mine:
                 continue
             for x in ws:
@@ -139,10 +178,16 @@ def online(phrase: str) -> dict:
             data = json.loads(urllib.request.urlopen(url, timeout=8).read())
         except Exception:
             continue
+        mine = {british(p) for p in (_phones(w) or [])}
         for r in data:
             x = r["word"]
             if x == w or " " in x:
                 continue
             cand = " ".join(words[:i] + [x] + words[i + 1:])
-            (res["same"] if r.get("score", 0) >= 100 else res["close"]).append(cand)
+            theirs = {british(p) for p in (_phones(x) or [])}
+            if mine and theirs:        # both known: judge by the British sound, not Datamuse's American one
+                same = bool(mine & theirs)
+            else:
+                same = r.get("score", 0) >= 100
+            (res["same"] if same else res["close"]).append(cand)
     return res
