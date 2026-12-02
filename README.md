@@ -87,9 +87,12 @@ Everything in the UI is also a command: `./studio --help`. For example
 
 ## Status
 
-- Tested: the full pipeline on CPU (the `demo` command) with Piper, Kokoro and Whisper.
-- The NVIDIA software stack (TensorFlow 2.21 with CUDA from pip, PyTorch cu128) is the one the author trains
-  with, but this packaging is new: please open an issue if something breaks.
+- Tested: the full pipeline on CPU (`./studio demo`: Piper, Kokoro, Whisper check, features, training,
+  ESPHome-style test, export), and the web UI's handlers. The tester's probabilities match microWakeWord's
+  own inference exactly.
+- OmniVoice (cloning / designed voices) is wired to its documented API but has not generated audio here yet.
+- The NVIDIA stack (TensorFlow 2.21 with pip CUDA, PyTorch cu128) is the one the author trains with, but this
+  packaging has not had a GPU run yet: `./studio doctor` runs a small GPU test in both environments.
 - **AMD is untested** (built from AMD's published `tensorflow-rocm` and PyTorch ROCm wheels).
 - The container files have not been built yet.
 
