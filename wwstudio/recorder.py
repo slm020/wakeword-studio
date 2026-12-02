@@ -17,6 +17,8 @@ FRAME = 480                       # 30 ms
 START_FRAMES = 5                  # of the last 8 frames voiced -> a phrase has started
 END_SILENCE = 18                  # 540 ms of quiet -> the phrase is over
 MAX_FRAMES = 100                  # 3 s: longer than any wake phrase
+LONG_END_SILENCE = 50             # 1.5 s: reading a sentence includes pauses for breath/commas
+LONG_MAX_FRAMES = 700             # 21 s
 MIN_FRAMES = 8                    # 240 ms
 PREROLL = 10                      # frames kept from before speech began
 
@@ -46,6 +48,7 @@ class Recorder(QObject):
         self._device = None
         self._floor_hist = collections.deque(maxlen=100)   # ~3 s of frame levels, to find the room's noise floor
         self._paused = True
+        self._long = False
         self._ignore_until = 0.0
         self._reset()
         self._probe = None          # list collecting frame dB while a mic check runs
@@ -85,6 +88,10 @@ class Recorder(QObject):
             except Exception:
                 pass
         self._reset()
+
+    def set_long(self, long: bool):
+        """Long mode (reading a sentence): wait through pauses, allow up to ~20 s."""
+        self._long = long
 
     def set_paused(self, paused: bool):
         self._paused = paused
@@ -133,7 +140,8 @@ class Recorder(QObject):
             return
         self._buf.append(frame)
         self._quiet = 0 if voiced else self._quiet + 1
-        if self._quiet >= END_SILENCE or len(self._buf) >= MAX_FRAMES:
+        end, cap = (LONG_END_SILENCE, LONG_MAX_FRAMES) if self._long else (END_SILENCE, MAX_FRAMES)
+        if self._quiet >= end or len(self._buf) >= cap:
             clip = np.concatenate(self._buf)
             n = len(self._buf)
             self._reset()

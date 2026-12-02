@@ -216,6 +216,25 @@ def undo_rec(p: Project) -> bool:
     return True
 
 
+def redo_phase(p: Project, sess: str) -> int:
+    """Delete one round / the sentences so they can be recorded again."""
+    n = 0
+    for kind, name, _ in phases(p):
+        if name == sess:
+            d = R.rec_dir(p) / kind / slugify(name)
+            for f in list(d.glob("*.wav")) + list(d.glob("*.txt")):
+                f.unlink()
+                n += f.suffix == ".wav"
+            if d.is_dir() and not any(d.iterdir()):
+                d.rmdir()
+    (R.rec_dir(p) / "holdout.yaml").unlink(missing_ok=True)
+    return n
+
+
+def phase_label(sess: str) -> str:
+    return "the three sentences" if sess == "sentences" else sess
+
+
 def clear_recs(p: Project) -> int:
     base = R.rec_dir(p)
     n = 0

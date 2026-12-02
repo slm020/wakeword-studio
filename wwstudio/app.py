@@ -436,6 +436,8 @@ class VoicePage(QWidget):
         d.addStretch()
         self.d_btn = btn("", "primary", self.after_done)
         d.addWidget(self.d_btn, 0, Qt.AlignLeft)
+        self.d_redo = btn("", "link", self.redo_last)
+        d.addWidget(self.d_redo, 0, Qt.AlignLeft)
         self.stack.addWidget(dn)
 
         self.rec.level.connect(self.on_level)
@@ -542,6 +544,9 @@ class VoicePage(QWidget):
             self.d_text.setText("That's everything I need from you. Next, the computer makes practice voices.")
             self.d_btn.setText("Continue")
             self._after = "next"
+            self._redo = phases_last(p)
+            self.d_redo.setText(f"Redo {F.phase_label(self._redo)}")
+            self.d_redo.setVisible(True)
             self.stack.setCurrentIndex(2)
             return
         kind, sess, target = ph
@@ -555,8 +560,12 @@ class VoicePage(QWidget):
                                 "Last thing: read three short sentences, so I can make copies of your voice.")
             self.d_btn.setText("Start " + ("round 2" if sess == "round 2" else "reading"))
             self._after = "resume"
+            self._redo = prev.lower()
+            self.d_redo.setText(f"Redo {F.phase_label(self._redo)}")
+            self.d_redo.setVisible(True)
             self.stack.setCurrentIndex(2)
             return
+        self.rec.set_long(kind == "reference")
         big, hint = F.prompt_for(p, kind, sess)
         size = 46 if kind == "wake" else 24
         self.big.setStyleSheet(f"color: {TEXT}; font-size: {size}px; font-weight: 700;")
@@ -567,6 +576,15 @@ class VoicePage(QWidget):
         self.bar.setMaximum(target)
         self.bar.setValue(n)
         self.reset_status()
+
+    def redo_last(self):
+        p = self.win.project
+        if p is None or not getattr(self, "_redo", None):
+            return
+        F.redo_phase(p, self._redo)
+        self._after = "resume"
+        self.after_done()
+        self.win.refresh(stay=True)
 
     def after_done(self):
         if self._after == "next":
@@ -593,6 +611,10 @@ class VoicePage(QWidget):
 
     def leave(self):
         self.rec.set_paused(True)
+
+
+def phases_last(p) -> str:
+    return F.phases(p)[-1][1]
 
 
 class SimplePage(QWidget):
@@ -957,6 +979,10 @@ class MainWindow(QMainWindow):
         a = QAction("Undo my last recording", self)
         a.triggered.connect(lambda: (self.project and F.undo_rec(self.project), self.refresh(stay=True)))
         r.addAction(a)
+        for sess in ("round 1", "round 2", "sentences"):
+            a = QAction(f"Redo {F.phase_label(sess)}…", self)
+            a.triggered.connect(lambda _=False, x=sess: self.redo_phase(x))
+            r.addAction(a)
         a = QAction("Clear all my recordings…", self)
         a.triggered.connect(self.clear_recordings)
         r.addAction(a)
@@ -987,6 +1013,20 @@ class MainWindow(QMainWindow):
             self.set_project(Project.load(n))
             self.step = self.initial_step()
             self.refresh()
+
+    def redo_phase(self, sess: str):
+        p = self.project
+        if p is None or sess not in [x[1] for x in F.phases(p)]:
+            return
+        if QMessageBox.question(self, "Redo", f"Delete your recordings of {F.phase_label(sess)} and record them again?",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        F.redo_phase(p, sess)
+        self.step = 2
+        pg = self.pages[2]
+        pg._after = "resume"
+        pg.after_done()
+        self.refresh()
 
     def clear_recordings(self):
         if self.project is None:
