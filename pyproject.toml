@@ -1,0 +1,19 @@
+[build-system]
+requires = ["setuptools>=64"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "wakeword-studio"
+version = "0.1.0"
+description = "Train microWakeWord wake words for ESPHome from your own voice plus synthetic voices, in a web UI"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.10"
+# Dependencies are installed per environment by install.sh (TensorFlow and PyTorch live apart).
+dependencies = []
+
+[project.scripts]
+wwstudio = "wwstudio.cli:main"
+
+[tool.setuptools]
+packages = ["wwstudio"]
