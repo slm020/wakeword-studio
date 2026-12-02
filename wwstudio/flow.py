@@ -14,7 +14,7 @@ from . import recordings as R
 from . import tts as T
 from .config import HOME, Project, list_projects, slugify
 
-STEP_NAMES = ["Wake word", "Your voice", "Practice voices", "Training", "Try it"]
+STEP_NAMES = ["Wake word", "Sounds like", "Your voice", "Practice voices", "Training", "Try it"]
 MIN_WAKE = 20
 ROUND_SIZE = 25
 N_SENTENCES = 3
@@ -121,12 +121,12 @@ def latest_report(p: Project):
 
 
 def done_flags(p: Project | None) -> list[bool]:
-    """[wake word chosen, enough recordings, practice voices ready, trained and tested]"""
+    """[wake word chosen, sound-alikes confirmed, enough recordings, practice voices ready, trained and tested]"""
     if p is None:
-        return [False] * 4
+        return [False] * 5
     kept, _, checked = n_voices(p)
     _, rep = latest_report(p)
-    return [True, n_wake(p) >= MIN_WAKE, kept >= 100 and (checked or bool(p.adopted)), rep is not None]
+    return [True, bool(p.sounds_done or p.adopted), n_wake(p) >= MIN_WAKE, kept >= 100 and (checked or bool(p.adopted)), rep is not None]
 
 
 def reach_of(flags: list[bool]) -> int:
@@ -140,7 +140,7 @@ def reach_of(flags: list[bool]) -> int:
 
 def job_step(job: dict | None) -> int | None:
     if job and job["running"]:
-        return 2 if "practice" in job["title"].lower() else 3
+        return 3 if "practice" in job["title"].lower() else 4
     return None
 
 
@@ -364,3 +364,30 @@ def compare_rows(p: Project) -> tuple[list[dict], str]:
                      "chatter": m["chatter"], "near": m["near"]})
     rows.sort(key=lambda x: (x["tv"] if x["tv"] is not None else 9e9))
     return rows, f"{key.split(' — ')[0]}, matched at about {target * 100:.0f}% wake rate"
+
+
+# ------------------------------------------------------------------ sounds like
+def sound_ideas(p: Project) -> dict:
+    """Lists for the 'Sounds like' step: [(text, ticked)] for spellings that should wake it and for words to ignore."""
+    from . import suggest as S
+    phrase = (p.display or p.accepted[0]).lower()
+    mine = [a for a in p.accepted if a.lower() != phrase]
+    mine += [t for t in p.tts_texts if t.lower() != phrase and t not in mine]
+    same = [(t, True) for t in dict.fromkeys(mine)]
+    have = {t for t, _ in same} | {phrase}
+    same += [(t, len(same) < 3) for t in S.sounds_same(phrase) if t not in have]
+    ign = [(t, True) for t in p.negatives]
+    have = {t for t, _ in ign}
+    new = [t for t in S.sounds_close(phrase, 40) if t not in have and t not in {s for s, _ in same}]
+    ign += [(t, i < 10) for i, t in enumerate(new[:24])]
+    return {"phrase": phrase, "same": same, "ignore": ign}
+
+
+def save_sounds(p: Project, same: list[str], ignore: list[str]) -> None:
+    phrase = (p.display or p.accepted[0]).lower()
+    same = [s for s in dict.fromkeys(x.strip().lower() for x in same) if s and s != phrase]
+    p.accepted = [phrase] + same
+    p.tts_texts = list(dict.fromkeys([phrase] + same))
+    p.negatives = list(dict.fromkeys(x.strip().lower() for x in ignore if x.strip()))
+    p.sounds_done = True
+    p.save()

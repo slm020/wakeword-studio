@@ -11,7 +11,7 @@ import numpy as np
 from PySide6.QtCore import QPoint, QRectF, Qt, QTimer, Signal
 from PySide6.QtGui import QAction, QColor, QFont, QGuiApplication, QPainter, QPen
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QFileDialog, QFormLayout, QFrame,
-                               QHBoxLayout, QLabel, QLineEdit, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
+                               QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox, QPlainTextEdit, QProgressBar,
                                QPushButton, QSizePolicy, QStackedWidget, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
 
 from . import flow as F
@@ -205,6 +205,108 @@ class WakePage(QWidget):
             self.phrase.setText(p.display or p.accepted[0])
             if self.stack.currentIndex() != 0 or not self.edit.text():
                 self.stack.setCurrentIndex(1)
+
+
+class SoundsPage(QWidget):
+    """Two tick lists: other spellings that should wake it, and look-alike words that must not."""
+    done = Signal()
+
+    def __init__(self, win):
+        super().__init__()
+        self.win = win
+        self._for = None
+        v = QVBoxLayout(self)
+        v.setContentsMargins(36, 28, 36, 28)
+        v.setSpacing(10)
+        self.title = lbl("What sounds like it?", 28, 600)
+        v.addWidget(self.title)
+        v.addWidget(lbl("I've suggested some. Untick anything you don't want, or add your own.", 15, 400, DIM))
+        cols = QHBoxLayout()
+        cols.setSpacing(16)
+        self.lists = {}
+        for key, head, hint in (("same", "Should wake it", "Same sound, different spelling"),
+                                ("ignore", "Should NOT wake it", "Sounds close, but isn't it")):
+            col = QVBoxLayout()
+            col.setSpacing(6)
+            col.addWidget(lbl(head, 16, 600))
+            col.addWidget(lbl(hint, 13, 400, DIM))
+            lw = QListWidget()
+            lw.setStyleSheet(f"QListWidget{{background:{CARD};border:1px solid {LINE};border-radius:10px;padding:4px}}"
+                             "QListWidget::item{padding:5px 6px}"
+                             "QScrollBar:vertical{background:transparent;width:8px;margin:2px}"
+                             "QScrollBar::handle:vertical{background:#48484A;border-radius:4px;min-height:24px}"
+                             "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical{height:0}"
+                             "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical{background:transparent}")
+            col.addWidget(lw, 1)
+            e = QLineEdit()
+            e.setPlaceholderText("Add one and press Enter")
+            e.returnPressed.connect(lambda k=key: self.add(k))
+            col.addWidget(e)
+            self.lists[key] = (lw, e)
+            cols.addLayout(col, 1)
+        v.addLayout(cols, 1)
+        row = QHBoxLayout()
+        self.go = btn("Continue", "primary", self.save)
+        row.addWidget(self.go)
+        self.more = btn("Find more online", "link", self.find_online)
+        row.addWidget(self.more)
+        self.note = lbl("", 13, 400, DIM, wrap=False)
+        row.addWidget(self.note)
+        row.addStretch()
+        v.addLayout(row)
+
+    def _put(self, key, text, ticked):
+        lw, _ = self.lists[key]
+        if any(lw.item(i).text() == text for i in range(lw.count())):
+            return
+        it = QListWidgetItem(text)
+        it.setFlags(it.flags() | Qt.ItemIsUserCheckable)
+        it.setCheckState(Qt.Checked if ticked else Qt.Unchecked)
+        lw.addItem(it)
+
+    def add(self, key):
+        lw, e = self.lists[key]
+        t = e.text().strip().lower()
+        if t:
+            self._put(key, t, True)
+            e.clear()
+            lw.scrollToBottom()
+
+    def ticked(self, key):
+        lw, _ = self.lists[key]
+        return [lw.item(i).text() for i in range(lw.count()) if lw.item(i).checkState() == Qt.Checked]
+
+    def refresh(self):
+        p = self.win.project
+        if p is None or self._for == (p.name, p.display):
+            return
+        self._for = (p.name, p.display)
+        ideas = F.sound_ideas(p)
+        for k in ("same", "ignore"):
+            self.lists[k][0].clear()
+            for t, on in ideas[k]:
+                self._put(k, t, on)
+        self.title.setText(f"What sounds like “{ideas['phrase']}”?")
+        self.note.setText("Practice voices already made won't change until you make them again." if p.adopted else "")
+
+    def find_online(self):
+        p = self.win.project
+        from . import suggest as S
+        self.note.setText("Looking…")
+        QApplication.processEvents()
+        r = S.online((p.display or p.accepted[0]).lower())
+        if not (r["same"] or r["close"]):
+            self.note.setText("Couldn't reach the word service. Check your internet.")
+            return
+        for t in r["same"][:6]:
+            self._put("same", t, False)
+        for t in r["close"][:16]:
+            self._put("ignore", t, False)
+        self.note.setText("Added some unticked ideas. Only the wake word itself was sent.")
+
+    def save(self):
+        F.save_sounds(self.win.project, self.ticked("same"), self.ticked("ignore"))
+        self.done.emit()
 
 
 class VoicePage(QWidget):
@@ -514,12 +616,12 @@ class PracticePage(SimplePage):
         busy = self.win.job_running()
         kept, rej, checked = F.n_voices(p)
         self.text.setText(F.voices_text(p))
-        self.go.setText("Make them again" if flags[2] else ("Finish the check" if kept and not checked else "Make practice voices"))
-        self.go.setObjectName("" if flags[2] else "primary")
+        self.go.setText("Make them again" if flags[3] else ("Finish the check" if kept and not checked else "Make practice voices"))
+        self.go.setObjectName("" if flags[3] else "primary")
         self.go.style().unpolish(self.go)
         self.go.style().polish(self.go)
         self.go.setEnabled(not busy)
-        self.nxt.setVisible(flags[2])
+        self.nxt.setVisible(flags[3])
 
 
 class TrainPage(SimplePage):
@@ -632,7 +734,7 @@ class TryPage(SimplePage):
         p = self.win.project
         p.extra_rounds += 1
         p.save()
-        self.win.go(1)
+        self.win.go(2)
 
     def copy(self):
         QGuiApplication.clipboard().setText(F.ESPHOME_SNIPPET.format(name=self.win.project.name))
@@ -678,13 +780,10 @@ class SettingsDialog(QDialog):
         self.tv.setEnabled(D.tv_available())
         if not D.tv_available():
             self.tv.setToolTip("No TV audio is linked yet")
-        self.ignore = QPlainTextEdit("\n".join(p.negatives))
-        self.ignore.setFixedHeight(90)
         f.addRow("Voice accent for practice voices", self.accent)
         f.addRow("Sensitivity", self.sens)
         f.addRow("Training length", self.length)
         f.addRow("", self.tv)
-        f.addRow("Phrases it should ignore\n(one per line; similar-sounding, never the same words)", self.ignore)
         bb = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         bb.accepted.connect(self.save)
         bb.rejected.connect(self.reject)
@@ -697,7 +796,6 @@ class SettingsDialog(QDialog):
         p.steps = int(self.length.currentData())
         if self.tv.isEnabled():
             p.tv, p.tv_bg = (2.0, True) if self.tv.isChecked() else (0.0, False)
-        p.negatives = [l.strip() for l in self.ignore.toPlainText().splitlines() if l.strip()]
         p.save()
         self.accept()
 
@@ -793,14 +891,12 @@ class MainWindow(QMainWindow):
         body.addWidget(side)
 
         self.stack = QStackedWidget()
-        self.pages = [WakePage(self), VoicePage(self), PracticePage(self), TrainPage(self), TryPage(self)]
+        self.pages = [WakePage(self), SoundsPage(self), VoicePage(self), PracticePage(self), TrainPage(self), TryPage(self)]
         for pg in self.pages:
             self.stack.addWidget(pg)
         body.addWidget(self.stack, 1)
-        self.pages[0].done.connect(lambda: self.go(1))
-        self.pages[1].done.connect(lambda: self.go(2))
-        self.pages[2].done.connect(lambda: self.go(3))
-        self.pages[3].done.connect(lambda: self.go(4))
+        for i in range(5):
+            self.pages[i].done.connect(lambda i=i: self.go(i + 1))
 
         # job banner
         self.banner = QFrame()
@@ -878,7 +974,7 @@ class MainWindow(QMainWindow):
         if QMessageBox.question(self, "Clear recordings", f"Delete every recording of your voice for this wake word ({n} clips)?\n\nThis can't be undone.",
                                 QMessageBox.Yes | QMessageBox.No, QMessageBox.No) == QMessageBox.Yes:
             F.clear_recs(self.project)
-            self.pages[1].stack.setCurrentIndex(0)
+            self.pages[2].stack.setCurrentIndex(0)
             self.refresh()
 
     def open_settings(self):
@@ -895,14 +991,14 @@ class MainWindow(QMainWindow):
         j = F.job_step(J.current())
         if j is not None:
             return j
-        return min(F.reach_of(F.done_flags(self.project)), 4)
+        return min(F.reach_of(F.done_flags(self.project)), 5)
 
     def go(self, i: int):
         reach = F.reach_of(F.done_flags(self.project))
         if i > reach:
             return
-        if self.step == 1 and i != 1:
-            self.pages[1].leave()
+        if self.step == 2 and i != 2:
+            self.pages[2].leave()
         self.step = i
         self.refresh()
 
@@ -911,14 +1007,14 @@ class MainWindow(QMainWindow):
         reach = F.reach_of(flags)
         self.step = max(0, min(self.step, reach))
         for i, it in enumerate(self.items):
-            st = "current" if i == self.step else ("done" if i < 4 and flags[i] and i < reach else "future")
+            st = "current" if i == self.step else ("done" if i < 5 and flags[i] and i < reach else "future")
             it.set_state(st, i <= reach)
         self.stack.setCurrentIndex(self.step)
         pg = self.pages[self.step]
         if not stay:
             pg.refresh()
         else:
-            if self.step in (2, 3, 4):
+            if self.step in (3, 4, 5):
                 pg.refresh()
 
     # ---- jobs
@@ -1017,7 +1113,7 @@ class MainWindow(QMainWindow):
         if key and key != self._job_key:
             self._job_key = key
             self.refresh()
-        elif running and self.step in (2, 3):
+        elif running and self.step in (3, 4):
             self.pages[self.step].refresh()
 
     def closeEvent(self, e):
