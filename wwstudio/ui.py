@@ -363,6 +363,13 @@ def try_it(name, run, audio, cutoff):
     return verdict, df
 
 
+def start_test(name, run):
+    _proj(name)
+    if not run:
+        raise gr.Error("Choose a run")
+    return _start(f"Test {run}", ["test", name, "--run", run])
+
+
 def do_export(name, run, cutoff, to):
     from .cli import export
     p = _proj(name)
@@ -568,8 +575,7 @@ def build() -> gr.Blocks:
                     try_btn = gr.Button("Check")
                     try_md = gr.Markdown()
                     try_plot = gr.LinePlot(x="seconds", y="probability", y_lim=[0, 1], height=240)
-                test_btn.click(lambda n, r: _start(f"Test {r}", ["test", n, "--run", r]) if r else
-                               (_ for _ in ()).throw(gr.Error("Choose a run")), [proj, run_dd], test_msg)
+                test_btn.click(start_test, [proj, run_dd], test_msg)
                 run_dd.change(report_view, [proj, run_dd, gr.State(None)], [rep_md, rep_tbl, curve, cutoff])
                 cutoff.release(report_view, [proj, run_dd, cutoff], [rep_md, rep_tbl, curve, cutoff])
                 cmp_btn.click(lambda n, o: _start("Compare models", ["test", n, "--model", *_lines(o)]),

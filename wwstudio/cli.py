@@ -141,7 +141,7 @@ def manifest(p: Project, cutoff: float, model_file: str) -> dict:
         "trained_languages": ["en"],
         "version": 2,
         "micro": {"probability_cutoff": round(float(cutoff), 2), "sliding_window_size": int(p.sliding_window),
-                  "feature_step_size": 10, "tensor_arena_size": 30000, "minimum_esphome_version": "2024.7.0"},
+                  "feature_step_size": 10, "tensor_arena_size": 22860, "minimum_esphome_version": "2024.7.0"},
     }
 
 

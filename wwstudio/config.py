@@ -33,7 +33,6 @@ def child_env() -> dict:
     env = dict(os.environ)
     env.update(TF_CPP_MIN_LOG_LEVEL="2", TF_FORCE_GPU_ALLOW_GROWTH="true",
                PYTHONUNBUFFERED="1", TOKENIZERS_PARALLELISM="false")
-    env.setdefault("HF_HOME", str(HOME / "hf"))
     libs = []
     for name in ("train", "voice"):
         site = ENVS / name / "lib"
