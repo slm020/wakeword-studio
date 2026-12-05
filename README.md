@@ -72,6 +72,19 @@ voice** plus thousands of synthetic voices. Works on NVIDIA and AMD graphics car
    phrase fires, add more clips of that phrase.
 8. **Export tab**: copy both files into your ESPHome config folder and point `micro_wake_word` at the `.json`.
 
+## Optional: ignore TV and films
+
+If the TV keeps waking your speakers, tick **Settings → Ignore TV and films** and pick a folder of films / TV
+episodes you own (ideally 50+ different titles; or `./studio tv --videos ~/Videos --project NAME`). Then train again.
+
+It takes one random 15-minute chunk from up to 90 titles (one video per folder) and holds every 5th title back
+for testing. The rest is used as things that must NOT wake it, clean and with a room echo, and is also mixed in
+*behind* your wake word clips so the model doesn't learn "background talking = no" and go deaf in noise. The test
+results then show TV false wake-ups per hour. Needs `ffmpeg`. Nothing leaves your computer.
+
+Off by default. In the author's own tests this cut TV false wake-ups from 2.67 to 0.67 per hour at the same
+recall; this packaged version of the step has not had a full run yet.
+
 ## Where things are kept
 
 - Data: `~/wakeword-studio-data` (change with `WWSTUDIO_HOME=/path`): `projects/<name>/` holds recordings,
@@ -95,6 +108,7 @@ Everything in the UI is also a command: `./studio --help`. For example
   packaging has not had a GPU run yet: `./studio doctor` runs a small GPU test in both environments.
 - **AMD is untested** (built from AMD's published `tensorflow-rocm` and PyTorch ROCm wheels).
 - The container files have not been built yet.
+- The *Ignore TV and films* step is packaged from the author's working scripts but has not had a full run in the app yet.
 
 ## Licences and credits
 

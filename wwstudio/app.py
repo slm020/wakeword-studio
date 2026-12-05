@@ -820,11 +820,10 @@ class SettingsDialog(QDialog):
             self.length.addItem(t, v)
         self.length.setCurrentIndex(min(range(3), key=lambda i: abs(self.length.itemData(i) - p.steps)))
         from . import data as D
-        self.tv = QCheckBox("Ignore TV and films (mixes TV dialogue into training)")
-        self.tv.setChecked(bool(p.tv))
-        self.tv.setEnabled(D.tv_available())
-        if not D.tv_available():
-            self.tv.setToolTip("No TV audio is linked yet")
+        self.tv = QCheckBox("Ignore TV and films")
+        self.tv.setChecked(bool(p.tv) and D.tv_available())
+        self.tv.setToolTip("Uses short clips from videos you own so the wake word learns to ignore TV dialogue.\n"
+                           "You pick the folder the first time; nothing leaves your computer.")
         f.addRow("Sensitivity", self.sens)
         f.addRow("Training length", self.length)
         f.addRow("", self.tv)
@@ -837,8 +836,23 @@ class SettingsDialog(QDialog):
         p = self.p
         p.max_faph = float(self.sens.currentData())
         p.steps = int(self.length.currentData())
-        if self.tv.isEnabled():
-            p.tv, p.tv_bg = (2.0, True) if self.tv.isChecked() else (0.0, False)
+        from . import data as D
+        want_tv = self.tv.isChecked()
+        if want_tv and not D.tv_available():
+            d = QFileDialog.getExistingDirectory(self, "Pick a folder of films / TV episodes you own (ideally 50+ titles)",
+                                                 str(Path.home()))
+            if not d:
+                want_tv = False
+            else:
+                p.tv, p.tv_bg = 2.0, True
+                p.save()
+                self.accept()
+                try:
+                    self.parent().start_job("Preparing TV audio", ["tv", "--videos", d, "--project", p.name])
+                except RuntimeError as e:
+                    QMessageBox.information(self.parent(), "TV and films", f"{e}\n\nTick it again in Settings afterwards.")
+                return
+        p.tv, p.tv_bg = (2.0, True) if want_tv else (0.0, False)
         p.save()
         self.accept()
 

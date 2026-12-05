@@ -12,6 +12,7 @@
   studio export NAME [--run RUN] [--cutoff 0.9] [--to DIR]
   studio pipeline NAME [--from check]  everything in order
   studio demo                          tiny end-to-end run on fake data (checks the install works)
+  studio tv --videos ~/Videos [--project NAME]   optional: learn to ignore TV/films from videos you own
 """
 from __future__ import annotations
 
@@ -26,7 +27,7 @@ from pathlib import Path
 
 from .config import DATA, HOME, Project, child_env, env_python, in_env, list_projects
 
-TRAIN_ENV_COMMANDS = {"data", "features", "train", "_demo_negatives"}
+TRAIN_ENV_COMMANDS = {"data", "features", "train", "tv", "_demo_negatives"}
 PIPELINE = ["generate", "check", "features", "train", "test", "export"]
 
 
@@ -192,6 +193,16 @@ def cmd_pipeline(a):
         step(argv)
 
 
+def cmd_tv(a):
+    from . import tv
+    tv.prepare(a.videos, a.titles)
+    if a.project:
+        p = Project.load(a.project)
+        p.tv, p.tv_bg = 2.0, True
+        p.save()
+        print(f"TV recipe switched on for '{p.name}': run features + train again to use it", flush=True)
+
+
 def cmd_adopt(a):
     from .adopt import adopt
     adopt(a.word, a.src, a.note)
@@ -289,6 +300,8 @@ def main(argv: list[str] | None = None) -> None:
                                                                            choices=PIPELINE)
     s.add_argument("--stop", choices=PIPELINE); s.add_argument("--engines", default="piper,kokoro,clone,design")
     s = sub.add_parser("demo"); s.add_argument("--phrase", default="hello computer"); s.add_argument("--steps", type=int, default=300)
+    s = sub.add_parser("tv"); s.add_argument("--videos", required=True); s.add_argument("--titles", type=int, default=90)
+    s.add_argument("--project", default="")
     sub.add_parser("_demo_negatives")
     a = ap.parse_args(argv)
 
